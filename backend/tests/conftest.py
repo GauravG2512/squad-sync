@@ -157,6 +157,7 @@ def mock_user(mock_user_id: uuid.UUID) -> User:
         is_active=True,
         failed_login_attempts=0,
         is_locked=False,
+        is_admin=False,
         created_at=now,
         updated_at=now,
     )
@@ -196,8 +197,11 @@ async def authenticated_client(
     app.dependency_overrides[get_current_user] = lambda: mock_user
     app.dependency_overrides[get_current_active_user] = lambda: mock_user
 
+    client.headers["Authorization"] = f"Bearer {mock_jwt_token}"
+
     yield client
 
+    client.headers.pop("Authorization", None)
     app.dependency_overrides.pop(oauth2_scheme, None)
     app.dependency_overrides.pop(get_current_user, None)
     app.dependency_overrides.pop(get_current_active_user, None)
