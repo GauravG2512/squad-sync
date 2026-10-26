@@ -29,6 +29,7 @@ from app.providers.opendota_provider import (
 from app.providers.steam_provider import SteamProvider
 from app.repositories.game_account_repository import GameAccountRepository
 from app.repositories.player_stat_repository import PlayerStatRepository
+from app.repositories.profile_repository import ProfileRepository
 from app.schemas.dota2 import (
     Dota2HeroStat,
     Dota2RecentMatch,
@@ -49,12 +50,14 @@ class Dota2Service:
         db: AsyncSession,
         account_repo: GameAccountRepository | None = None,
         stat_repo: PlayerStatRepository | None = None,
+        profile_repo: ProfileRepository | None = None,
         steam_provider: SteamProvider | None = None,
         opendota_provider: OpenDotaProvider | None = None,
     ) -> None:
         self.db = db
         self.account_repo = account_repo or GameAccountRepository(db)
         self.stat_repo = stat_repo or PlayerStatRepository(db)
+        self.profile_repo = profile_repo or ProfileRepository(db)
         self.steam_provider = steam_provider or SteamProvider()
         self.opendota_provider = opendota_provider or OpenDotaProvider()
 
@@ -129,30 +132,48 @@ class Dota2Service:
         )
 
         now = datetime.now(timezone.utc)
+        steam_avatar = verification.metadata.get("avatar_url") if verification.metadata else None
+
         if existing:
             existing.is_verified = True
             existing.last_synced_at = now
             if verification.in_game_name:
                 existing.in_game_name = verification.in_game_name
+            if verification.metadata:
+                existing.raw_profile_data = verification.metadata
             await self.account_repo.update(existing)
-            return existing
+            account_result = existing
+        else:
+            # 3. Create newly verified GameAccount
+            new_account = GameAccount(
+                user_id=user_id,
+                game_name="Dota 2",
+                platform="steam",
+                account_identifier=steam_id,
+                in_game_name=verification.in_game_name or f"DotaGamer_{steam_id[-4:]}",
+                tagline=None,
+                region=verification.region,
+                is_verified=True,
+                is_primary=True,
+                raw_profile_data=verification.metadata,
+                last_synced_at=now,
+            )
+            account_result = await self.account_repo.create(new_account)
 
-        # 3. Create newly verified GameAccount
-        new_account = GameAccount(
-            user_id=user_id,
-            game_name="Dota 2",
-            platform="steam",
-            account_identifier=steam_id,
-            in_game_name=verification.in_game_name or f"DotaGamer_{steam_id[-4:]}",
-            tagline=None,
-            region=verification.region,
-            is_verified=True,
-            is_primary=True,
-            raw_profile_data=verification.metadata,
-            last_synced_at=now,
-        )
+        # 4. Automatically sync Steam avatar to the user's primary GamerProfile (PFP)
+        if steam_avatar and self.profile_repo:
+            try:
+                user_profile = await self.profile_repo.get_by_user_id(user_id)
+                if user_profile:
+                    await self.profile_repo.update_profile(
+                        user_profile,
+                        {"avatar": steam_avatar, "avatar_url": steam_avatar}
+                    )
+                    logger.info(f"Updated user {user_id} profile picture to Steam avatar: {steam_avatar}")
+            except Exception as e:
+                logger.warning(f"Failed to auto-update profile avatar with Steam avatar for user {user_id}: {e}")
 
-        return await self.account_repo.create(new_account)
+        return account_result
 
     async def get_or_create_dota_account(
         self,
@@ -268,6 +289,18 @@ class Dota2Service:
             game_mode="ranked",
             stat_attributes=stat_attributes,
         )
+
+        # 7. Auto-update primary profile avatar if Steam/OpenDota provides avatar_url
+        if avatar_url and self.profile_repo:
+            try:
+                user_profile = await self.profile_repo.get_by_user_id(user_id)
+                if user_profile:
+                    await self.profile_repo.update_profile(
+                        user_profile,
+                        {"avatar": avatar_url, "avatar_url": avatar_url}
+                    )
+            except Exception as e:
+                logger.warning(f"Could not update profile avatar from Dota 2 sync for user {user_id}: {e}")
 
         return Dota2SyncResponse(
             account_id=account.id,

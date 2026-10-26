@@ -215,6 +215,61 @@ async def test_verify_and_link_steam():
 
 
 @pytest.mark.asyncio
+async def test_verify_and_link_steam_updates_profile_avatar():
+    """Verify linking Steam automatically updates the user's GamerProfile avatar to the Steam PFP."""
+    from app.models.gamer_profile import GamerProfile
+
+    mock_db = AsyncMock()
+    mock_account_repo = AsyncMock()
+    mock_stat_repo = AsyncMock()
+    mock_profile_repo = AsyncMock()
+    mock_steam_provider = AsyncMock()
+
+    user_id = uuid.uuid4()
+    steam_id = "76561198028745818"
+    steam_pfp = "https://avatars.steamstatic.com/sample_full.jpg"
+
+    mock_steam_provider.verify_account.return_value = AccountVerificationResult(
+        is_valid=True,
+        account_identifier=steam_id,
+        in_game_name="Valkyrie",
+        region="us",
+        metadata={"steam_id": steam_id, "avatar_url": steam_pfp},
+    )
+    mock_account_repo.get_user_account_by_platform.return_value = None
+    mock_account_repo.create.side_effect = lambda acc: acc
+
+    existing_profile = GamerProfile(
+        user_id=user_id,
+        display_name="OldName",
+        avatar="https://default-avatar.png",
+        avatar_url="https://default-avatar.png",
+    )
+    mock_profile_repo.get_by_user_id.return_value = existing_profile
+
+    service = Dota2Service(
+        db=mock_db,
+        account_repo=mock_account_repo,
+        stat_repo=mock_stat_repo,
+        profile_repo=mock_profile_repo,
+        steam_provider=mock_steam_provider,
+    )
+
+    openid_params = {
+        "openid.claimed_id": f"https://steamcommunity.com/openid/id/{steam_id}",
+        "openid.sig": "signature_abc",
+    }
+
+    await service.verify_and_link_steam(user_id=user_id, openid_params=openid_params)
+
+    assert mock_profile_repo.update_profile.called
+    update_args = mock_profile_repo.update_profile.call_args[0]
+    assert update_args[0] == existing_profile
+    assert update_args[1]["avatar"] == steam_pfp
+    assert update_args[1]["avatar_url"] == steam_pfp
+
+
+@pytest.mark.asyncio
 async def test_sync_dota2_account_persists_raw_and_stats():
     """Verify sync_dota2_account updates GameAccount raw JSONB and upserts PlayerStat."""
     mock_db = AsyncMock()

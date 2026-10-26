@@ -83,7 +83,16 @@ class GamerProfileBase(BaseModel):
             # Verify file extension if present
             clean_url = v.split("?")[0].lower()
             valid_extensions = (".png", ".jpg", ".jpeg", ".webp", ".gif")
-            trusted_domains = ("discordapp.com", "discordapp.net", "gravatar.com", "imgur.com", "amazonaws.com")
+            trusted_domains = (
+                "discordapp.com",
+                "discordapp.net",
+                "gravatar.com",
+                "imgur.com",
+                "amazonaws.com",
+                "steamstatic.com",
+                "steamcommunity.com",
+                "steamcdn",
+            )
             if any(clean_url.endswith(ext) for ext in valid_extensions) or any(domain in v.lower() for domain in trusted_domains):
                 return v
             # If standard URL without explicit image extension, still accept if valid URL

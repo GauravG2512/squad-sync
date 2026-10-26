@@ -32,6 +32,7 @@ from app.providers.exceptions import (
 from app.providers.registry import GameProviderRegistry, provider_registry as default_registry
 from app.repositories.game_account_repository import GameAccountRepository
 from app.repositories.player_stat_repository import PlayerStatRepository
+from app.repositories.profile_repository import ProfileRepository
 from app.schemas.game_account import GameAccountLinkRequest, GameAccountUpdateRequest
 
 logger = logging.getLogger("squadsync.game_service")
@@ -48,11 +49,13 @@ class GameService:
         db: AsyncSession,
         account_repo: GameAccountRepository | None = None,
         stat_repo: PlayerStatRepository | None = None,
+        profile_repo: ProfileRepository | None = None,
         registry: GameProviderRegistry | None = None,
     ) -> None:
         self.db = db
         self.account_repo = account_repo or GameAccountRepository(db)
         self.stat_repo = stat_repo or PlayerStatRepository(db)
+        self.profile_repo = profile_repo or ProfileRepository(db)
         self.registry = registry or default_registry
 
     async def link_account(
@@ -129,7 +132,23 @@ class GameService:
             last_synced_at=datetime.now(timezone.utc) if is_verified else None,
         )
 
-        return await self.account_repo.create(new_account)
+        account = await self.account_repo.create(new_account)
+
+        # 5. Automatically sync external avatar (e.g. Steam/Riot) to user's GamerProfile (PFP)
+        ext_avatar = raw_profile.get("avatar_url") if raw_profile else None
+        if ext_avatar and self.profile_repo:
+            try:
+                user_profile = await self.profile_repo.get_by_user_id(user_id)
+                if user_profile:
+                    await self.profile_repo.update_profile(
+                        user_profile,
+                        {"avatar": ext_avatar, "avatar_url": ext_avatar}
+                    )
+                    logger.info(f"Updated user {user_id} profile picture from {payload.platform}: {ext_avatar}")
+            except Exception as e:
+                logger.warning(f"Could not auto-update profile avatar from {payload.platform} account: {e}")
+
+        return account
 
     async def get_user_accounts(
         self,

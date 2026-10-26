@@ -142,19 +142,32 @@ def get_game_service(
     db: DatabaseSession,
     account_repo: Annotated[GameAccountRepository, Depends(get_game_account_repository)],
     stat_repo: Annotated[PlayerStatRepository, Depends(get_player_stat_repository)],
+    profile_repo: Annotated[ProfileRepository, Depends(get_profile_repository)],
     registry: Annotated[GameProviderRegistry, Depends(get_game_provider_registry)],
 ) -> GameService:
     """Dependency provider for GameService."""
-    return GameService(db, account_repo=account_repo, stat_repo=stat_repo, registry=registry)
+    return GameService(
+        db,
+        account_repo=account_repo,
+        stat_repo=stat_repo,
+        profile_repo=profile_repo,
+        registry=registry,
+    )
 
 
 def get_dota2_service(
     db: DatabaseSession,
     account_repo: Annotated[GameAccountRepository, Depends(get_game_account_repository)],
     stat_repo: Annotated[PlayerStatRepository, Depends(get_player_stat_repository)],
+    profile_repo: Annotated[ProfileRepository, Depends(get_profile_repository)],
 ) -> Dota2Service:
     """Dependency provider for Dota2Service."""
-    return Dota2Service(db, account_repo=account_repo, stat_repo=stat_repo)
+    return Dota2Service(
+        db,
+        account_repo=account_repo,
+        stat_repo=stat_repo,
+        profile_repo=profile_repo,
+    )
 
 
 def get_riot_service(
