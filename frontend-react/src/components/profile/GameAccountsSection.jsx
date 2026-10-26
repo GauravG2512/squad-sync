@@ -76,6 +76,15 @@ export default function GameAccountsSection({ onAccountUpdated }) {
 
   useEffect(() => {
     fetchAccountsAndStats();
+
+    const handleMessage = async (event) => {
+      if (event.data?.type === 'STEAM_LINKED_SUCCESS') {
+        await fetchAccountsAndStats();
+        if (onAccountUpdated) onAccountUpdated();
+      }
+    };
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
   }, []);
 
   const handleSyncAccount = async (accountId) => {
@@ -199,9 +208,9 @@ export default function GameAccountsSection({ onAccountUpdated }) {
     try {
       if (mode === 'live') {
         const res = await gameApi.getSteamLoginUrl();
-        const url = res?.data?.auth_url || res?.auth_url;
+        const url = res?.data?.login_url || res?.data?.auth_url || res?.login_url || res?.auth_url;
         if (url) {
-          window.open(url, '_blank');
+          window.open(url, '_blank', 'width=800,height=600');
         } else {
           alert('Could not retrieve Steam OpenID URL. Check server configuration.');
         }

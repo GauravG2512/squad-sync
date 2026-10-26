@@ -39,7 +39,10 @@ export const gameApi = {
 
   // Steam & OpenDota specific endpoints
   getSteamLoginUrl: async (returnTo = null) => {
-    const params = returnTo ? { return_to: returnTo } : {};
+    const token = localStorage.getItem('squadsync_token');
+    const params = {};
+    if (returnTo) params.return_to = returnTo;
+    if (token) params.token = token;
     return apiClient.get('/games/steam/login', { params });
   },
 

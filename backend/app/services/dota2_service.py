@@ -58,7 +58,11 @@ class Dota2Service:
         self.steam_provider = steam_provider or SteamProvider()
         self.opendota_provider = opendota_provider or OpenDotaProvider()
 
-    def get_steam_login_url(self, return_to: str | None = None) -> SteamLoginUrlResponse:
+    def get_steam_login_url(
+        self,
+        return_to: str | None = None,
+        token: str | None = None,
+    ) -> SteamLoginUrlResponse:
         """
         Construct Steam OpenID 2.0 authentication URL.
         """
@@ -70,6 +74,10 @@ class Dota2Service:
             allowed_hosts = {"localhost", "127.0.0.1", "squadsync.gg"}
             if parsed.hostname in allowed_hosts or not parsed.netloc:
                 callback_url = return_to
+
+        if token:
+            separator = "&" if "?" in callback_url else "?"
+            callback_url = f"{callback_url}{separator}token={token}"
 
         params = {
             "openid.ns": "http://specs.openid.net/auth/2.0",
@@ -83,6 +91,7 @@ class Dota2Service:
         full_url = f"{settings.STEAM_OPENID_URL}?{urlencode(params)}"
         return SteamLoginUrlResponse(
             login_url=full_url,
+            auth_url=full_url,
             realm=realm,
             return_to=callback_url,
         )

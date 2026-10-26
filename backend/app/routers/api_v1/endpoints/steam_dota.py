@@ -7,14 +7,17 @@ Provides RESTful endpoints for:
 - Cached Dota 2 profile, MMR, medal rank, favorite heroes, and recent matches retrieval
 """
 
+import json
 from datetime import datetime, timezone
 import logging
 from typing import Any
 import uuid
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, status
+from fastapi.responses import HTMLResponse
 
-from app.core.dependencies import CurrentUser, Dota2ServiceDep
+from app.core.dependencies import CurrentUser, Dota2ServiceDep, UserServiceDep
+from app.core.security import decode_token
 from app.schemas.common import ApiResponse
 from app.schemas.dota2 import (
     Dota2SyncResponse,
@@ -42,8 +45,12 @@ async def get_steam_login_url(
         None,
         description="Optional custom frontend callback URL where Steam redirects with assertion parameters",
     ),
+    token: str | None = Query(
+        None,
+        description="Optional JWT bearer token to pass through callback for browser redirects",
+    ),
 ) -> ApiResponse[SteamLoginUrlResponse]:
-    url_data = dota2_service.get_steam_login_url(return_to=return_to)
+    url_data = dota2_service.get_steam_login_url(return_to=return_to, token=token)
     return ApiResponse.ok(
         data=url_data,
         message="Steam OpenID authentication URL generated successfully",
@@ -52,7 +59,6 @@ async def get_steam_login_url(
 
 @router.get(
     "/steam/callback",
-    response_model=ApiResponse[dict[str, Any]],
     summary="Steam OpenID Callback & Ownership Verification",
     description=(
         "Processes the callback from Steam OpenID 2.0. Verifies cryptographic signature with Valve's "
@@ -62,9 +68,43 @@ async def get_steam_login_url(
 )
 async def steam_callback(
     request: Request,
-    current_user: CurrentUser,
     dota2_service: Dota2ServiceDep,
-) -> ApiResponse[dict[str, Any]]:
+    user_service: UserServiceDep,
+    token: str | None = Query(None, description="Optional bearer token passed via return_to query parameter"),
+    authorization: str | None = Header(None, alias="Authorization"),
+) -> Any:
+    # 1. Resolve authentication token from header or query param
+    auth_token = None
+    if authorization and authorization.lower().startswith("bearer "):
+        auth_token = authorization.split(" ", 1)[1].strip()
+    elif token:
+        auth_token = token
+    elif "token" in request.query_params:
+        auth_token = request.query_params.get("token")
+    elif "user_token" in request.query_params:
+        auth_token = request.query_params.get("user_token")
+
+    if not auth_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication token required via Authorization header or token query parameter.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    try:
+        payload = decode_token(auth_token)
+        user_id_str = payload.get("sub")
+        if not user_id_str:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token subject.")
+        user = await user_service.get_by_id(uuid.UUID(user_id_str))
+        if not user or not user.is_active:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found or inactive.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning(f"Failed to authenticate user in Steam callback: {exc}")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token.")
+
     # Extract all OpenID parameters from the incoming query string
     openid_params = dict(request.query_params)
     if not openid_params:
@@ -74,19 +114,97 @@ async def steam_callback(
         )
 
     linked_account = await dota2_service.verify_and_link_steam(
-        user_id=current_user.id,
+        user_id=user.id,
         openid_params=openid_params,
     )
 
+    data = {
+        "account_id": str(linked_account.id),
+        "steam_id": linked_account.account_identifier,
+        "player_name": linked_account.in_game_name,
+        "is_verified": linked_account.is_verified,
+        "game_name": linked_account.game_name,
+        "platform": linked_account.platform,
+    }
+
+    # If accessed by a browser window directly via GET redirect:
+    accept = request.headers.get("accept", "")
+    if "text/html" in accept:
+        html_content = f"""<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Steam Connected - SquadSync</title>
+  <style>
+    body {{
+      background: #090d16;
+      color: #f1f5f9;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      margin: 0;
+    }}
+    .card {{
+      background: rgba(18, 24, 38, 0.95);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
+      border-radius: 16px;
+      padding: 36px 32px;
+      text-align: center;
+      max-width: 400px;
+      width: 90%;
+    }}
+    h2 {{
+      margin: 0 0 10px;
+      color: #38bdf8;
+      font-size: 22px;
+    }}
+    p {{
+      color: #94a3b8;
+      font-size: 14px;
+      line-height: 1.5;
+      margin: 0 0 20px;
+    }}
+    .badge {{
+      display: inline-block;
+      background: rgba(56, 189, 248, 0.15);
+      color: #38bdf8;
+      padding: 6px 14px;
+      border-radius: 20px;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 20px;
+    }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div style="font-size: 48px; margin-bottom: 16px;">🎮</div>
+    <h2>Steam Account Linked!</h2>
+    <div class="badge">{linked_account.in_game_name or linked_account.account_identifier}</div>
+    <p>Your Steam OpenID verification was successful. You can safely close this window.</p>
+  </div>
+  <script>
+    try {{
+      if (window.opener) {{
+        window.opener.postMessage({{
+          type: 'STEAM_LINKED_SUCCESS',
+          account: {json.dumps(data)}
+        }}, '*');
+        setTimeout(() => {{ window.close(); }}, 1200);
+      }}
+    }} catch (e) {{
+      console.error(e);
+    }}
+  </script>
+</body>
+</html>"""
+        return HTMLResponse(content=html_content, status_code=200)
+
     return ApiResponse.ok(
-        data={
-            "account_id": str(linked_account.id),
-            "steam_id": linked_account.account_identifier,
-            "player_name": linked_account.in_game_name,
-            "is_verified": linked_account.is_verified,
-            "game_name": linked_account.game_name,
-            "platform": linked_account.platform,
-        },
+        data=data,
         message="Steam account ownership verified and linked successfully",
     )
 

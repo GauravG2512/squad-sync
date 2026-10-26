@@ -19,6 +19,10 @@ class SteamLoginUrlResponse(BaseModel):
         ...,
         description="Full Steam OpenID 2.0 redirect URL for initiating user authentication",
     )
+    auth_url: str = Field(
+        ...,
+        description="Alias for login_url matching Riot OAuth schema convention",
+    )
     realm: str = Field(
         ...,
         description="Application realm passed to Steam OpenID provider",
