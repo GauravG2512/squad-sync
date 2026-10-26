@@ -102,7 +102,10 @@ class RiotProvider(GameProvider):
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is not None:
             return self._client
-        return httpx.AsyncClient(timeout=10.0)
+        return httpx.AsyncClient(
+            timeout=10.0,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"},
+        )
 
     def get_authorization_url(self, state: str | None = None) -> str:
         """
