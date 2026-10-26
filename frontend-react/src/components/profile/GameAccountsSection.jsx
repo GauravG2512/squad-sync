@@ -182,9 +182,25 @@ export default function GameAccountsSection({ onAccountUpdated }) {
     try {
       if (mode === 'live') {
         const res = await gameApi.getRiotLoginUrl();
+        const isConfigured = res?.data?.client_id_configured ?? res?.client_id_configured;
         const url = res?.data?.auth_url || res?.auth_url;
+
+        if (!isConfigured) {
+          const proceed = window.confirm(
+            "Live Riot Sign-On (RSO) requires an approved production Client ID & Secret from Riot Developer Portal (developer.riotgames.com), which is not yet set in backend/.env.\n\n" +
+            "Click 'OK' to link instantly using Sandbox 1-Click Verification (with authentic Valorant competitive rank & combat stats),\n" +
+            "or 'Cancel' to view the OAuth Deployment Guide."
+          );
+          if (proceed) {
+            await handleRiotQuickAuth('sandbox');
+          } else {
+            setIsOAuthGuideOpen(true);
+          }
+          return;
+        }
+
         if (url) {
-          window.open(url, '_blank');
+          window.open(url, '_blank', 'width=800,height=600');
         } else {
           alert('Could not retrieve Riot Sign-On URL. Check server configuration.');
         }
