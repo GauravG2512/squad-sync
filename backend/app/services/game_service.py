@@ -88,10 +88,18 @@ class GameService:
         # 2. If provider adapter is registered, attempt online verification
         if self.registry.has_provider(payload.platform):
             provider = self.registry.get(payload.platform)
+            auth_payload = dict(payload.auth_payload or {})
+            if payload.platform.lower() == "riot":
+                if payload.in_game_name and "game_name" not in auth_payload:
+                    auth_payload["game_name"] = payload.in_game_name
+                if payload.tagline and "tagline" not in auth_payload:
+                    auth_payload["tagline"] = payload.tagline
+
             try:
                 verification = await provider.verify_account(
                     account_identifier=payload.account_identifier,
-                    auth_payload=payload.auth_payload,
+                    auth_payload=auth_payload,
+                    region=payload.region,
                 )
                 if verification.is_valid:
                     is_verified = True

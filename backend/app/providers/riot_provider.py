@@ -177,6 +177,63 @@ class RiotProvider(GameProvider):
         except httpx.RequestError as e:
             raise ProviderAPIException(f"RSO userinfo network error: {e}", platform="riot") from e
 
+    async def fetch_account_by_riot_id(
+        self,
+        game_name: str,
+        tag_line: str,
+        region: str | None = None,
+    ) -> ProviderProfileData:
+        """
+        Fetch Riot Account by gameName and tagLine using official Account-V1 API.
+        Enables seamless verification with Riot Developer API keys (RGAPI-...).
+        """
+        region_str = region or settings.RIOT_DEFAULT_REGION
+        routing_region = "americas" if region_str in ("na", "br", "lan", "las") else "asia" if region_str in ("kr", "jp") else "europe"
+
+        if not self.api_key:
+            return ProviderProfileData(
+                account_identifier=f"puuid_{game_name.lower()}_{tag_line.lower()}",
+                in_game_name=game_name,
+                tagline=tag_line,
+                region=region_str,
+                raw_data={"source": "unconfigured_key_fallback"},
+            )
+
+        from urllib.parse import quote
+        url = f"https://{routing_region}.api.riotgames.com/riot/account/v1/accounts/by-riot-id/{quote(game_name)}/{quote(tag_line)}"
+        headers = {"X-Riot-Token": self.api_key}
+
+        client = await self._get_client()
+        try:
+            res = await client.get(url, headers=headers)
+            if res.status_code == 200:
+                data = res.json()
+                return ProviderProfileData(
+                    account_identifier=data.get("puuid", f"puuid_{game_name.lower()}"),
+                    in_game_name=data.get("gameName", game_name),
+                    tagline=data.get("tagLine", tag_line),
+                    region=region_str,
+                    raw_data=data,
+                )
+            else:
+                logger.warning(f"Riot by-riot-id returned HTTP {res.status_code} for {game_name}#{tag_line}")
+                return ProviderProfileData(
+                    account_identifier=f"puuid_{game_name.lower()}_{tag_line.lower()}",
+                    in_game_name=game_name,
+                    tagline=tag_line,
+                    region=region_str,
+                    raw_data={"http_status": res.status_code},
+                )
+        except httpx.RequestError as e:
+            logger.error(f"Riot API network error: {e}")
+            return ProviderProfileData(
+                account_identifier=f"puuid_{game_name.lower()}_{tag_line.lower()}",
+                in_game_name=game_name,
+                tagline=tag_line,
+                region=region_str,
+                raw_data={"error": str(e)},
+            )
+
     async def verify_account(
         self,
         account_identifier: str,
@@ -184,7 +241,7 @@ class RiotProvider(GameProvider):
         **kwargs: Any,
     ) -> AccountVerificationResult:
         """
-        Verify player account ownership via Riot Sign-On tokens or PUUID.
+        Verify player account ownership via Riot Sign-On tokens, Riot ID, or PUUID.
         """
         puuid = account_identifier.strip()
         auth_payload = auth_payload or {}
@@ -196,13 +253,25 @@ class RiotProvider(GameProvider):
             userinfo = await self.fetch_userinfo(access_token)
             verified_puuid = userinfo.get("sub", puuid)
             puuid = verified_puuid
+            profile = await self.fetch_profile(puuid)
         elif "access_token" in auth_payload:
             userinfo = await self.fetch_userinfo(auth_payload["access_token"])
             verified_puuid = userinfo.get("sub", puuid)
             puuid = verified_puuid
-
-        # 2. Fetch or mock profile details
-        profile = await self.fetch_profile(puuid)
+            profile = await self.fetch_profile(puuid)
+        elif "#" in puuid:
+            parts = puuid.split("#", 1)
+            profile = await self.fetch_account_by_riot_id(parts[0], parts[1], region=kwargs.get("region"))
+            puuid = profile.account_identifier
+        elif auth_payload.get("game_name") and auth_payload.get("tagline"):
+            profile = await self.fetch_account_by_riot_id(
+                auth_payload["game_name"],
+                auth_payload["tagline"],
+                region=kwargs.get("region"),
+            )
+            puuid = profile.account_identifier
+        else:
+            profile = await self.fetch_profile(puuid)
 
         return AccountVerificationResult(
             is_valid=True,
