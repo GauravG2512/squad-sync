@@ -152,3 +152,24 @@ class TeamMember(Base, TimestampMixin):
 
     def __repr__(self) -> str:
         return f"<TeamMember team={self.team_id} user={self.user_id} role={self.role}>"
+
+
+class TeamInvite(Base, TimestampMixin):
+    """
+    Pending squad invitation. The player becomes a TeamMember only after accepting,
+    so an invited player has no access to the squad or its chat. Answering deletes the row.
+    """
+
+    __tablename__ = "team_invites"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4, nullable=False)
+    team_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("teams.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    inviter_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    role: Mapped[str] = mapped_column(String(50), default="Flex", nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("team_id", "user_id", name="uq_team_invites_team_user"),
+    )

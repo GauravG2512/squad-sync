@@ -21,6 +21,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.config import settings
+from app.providers.exceptions import ProviderException
 
 HTTP_422 = getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422)
 
@@ -200,6 +201,15 @@ def register_exception_handlers(app: FastAPI) -> None:
                 "errors": None,
             },
             headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    @app.exception_handler(ProviderException)
+    async def handle_provider_error(_: Request, exc: ProviderException) -> JSONResponse:
+        """Handles failures of Riot, Steam and OpenDota (502 Bad Gateway)."""
+        logger.warning("Game provider error: %s", exc.message)
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            content={"success": False, "message": exc.message, "data": None, "errors": None},
         )
 
     @app.exception_handler(IntegrityError)

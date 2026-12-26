@@ -7,17 +7,15 @@ Provides RESTful endpoints for:
 - Cached Dota 2 profile, MMR, medal rank, favorite heroes, and recent matches retrieval
 """
 
-import json
 from datetime import datetime, timezone
 import logging
 from typing import Any
 import uuid
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, status
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, status
 
-from app.core.dependencies import CurrentUser, Dota2ServiceDep, UserServiceDep
-from app.core.security import decode_token
+from app.core.dependencies import CurrentUser, Dota2ServiceDep
+from app.routers.api_v1.oauth_popup import CallbackUser, popup_response
 from app.schemas.common import ApiResponse
 from app.schemas.dota2 import (
     Dota2SyncResponse,
@@ -41,16 +39,8 @@ router = APIRouter()
 )
 async def get_steam_login_url(
     dota2_service: Dota2ServiceDep,
-    return_to: str | None = Query(
-        None,
-        description="Optional custom frontend callback URL where Steam redirects with assertion parameters",
-    ),
-    token: str | None = Query(
-        None,
-        description="Optional JWT bearer token to pass through callback for browser redirects",
-    ),
 ) -> ApiResponse[SteamLoginUrlResponse]:
-    url_data = dota2_service.get_steam_login_url(return_to=return_to, token=token)
+    url_data = dota2_service.get_steam_login_url()
     return ApiResponse.ok(
         data=url_data,
         message="Steam OpenID authentication URL generated successfully",
@@ -69,41 +59,10 @@ async def get_steam_login_url(
 async def steam_callback(
     request: Request,
     dota2_service: Dota2ServiceDep,
-    user_service: UserServiceDep,
-    token: str | None = Query(None, description="Optional bearer token passed via return_to query parameter"),
-    authorization: str | None = Header(None, alias="Authorization"),
+    user: CallbackUser,
 ) -> Any:
-    # 1. Resolve authentication token from header or query param
-    auth_token = None
-    if authorization and authorization.lower().startswith("bearer "):
-        auth_token = authorization.split(" ", 1)[1].strip()
-    elif token:
-        auth_token = token
-    elif "token" in request.query_params:
-        auth_token = request.query_params.get("token")
-    elif "user_token" in request.query_params:
-        auth_token = request.query_params.get("user_token")
-
-    if not auth_token:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication token required via Authorization header or token query parameter.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    try:
-        payload = decode_token(auth_token)
-        user_id_str = payload.get("sub")
-        if not user_id_str:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token subject.")
-        user = await user_service.get_by_id(uuid.UUID(user_id_str))
-        if not user or not user.is_active:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found or inactive.")
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.warning(f"Failed to authenticate user in Steam callback: {exc}")
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token.")
+    if user is None:
+        return popup_response("Steam", "STEAM_OPENID_RESPONSE")
 
     # Extract all OpenID parameters from the incoming query string
     openid_params = dict(request.query_params)
@@ -126,82 +85,6 @@ async def steam_callback(
         "game_name": linked_account.game_name,
         "platform": linked_account.platform,
     }
-
-    # If accessed by a browser window directly via GET redirect:
-    accept = request.headers.get("accept", "")
-    if "text/html" in accept:
-        html_content = f"""<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>Steam Connected - SquadSync</title>
-  <style>
-    body {{
-      background: #090d16;
-      color: #f1f5f9;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      min-height: 100vh;
-      margin: 0;
-    }}
-    .card {{
-      background: rgba(18, 24, 38, 0.95);
-      border: 1px solid rgba(56, 189, 248, 0.4);
-      box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
-      border-radius: 16px;
-      padding: 36px 32px;
-      text-align: center;
-      max-width: 400px;
-      width: 90%;
-    }}
-    h2 {{
-      margin: 0 0 10px;
-      color: #38bdf8;
-      font-size: 22px;
-    }}
-    p {{
-      color: #94a3b8;
-      font-size: 14px;
-      line-height: 1.5;
-      margin: 0 0 20px;
-    }}
-    .badge {{
-      display: inline-block;
-      background: rgba(56, 189, 248, 0.15);
-      color: #38bdf8;
-      padding: 6px 14px;
-      border-radius: 20px;
-      font-size: 13px;
-      font-weight: 600;
-      margin-bottom: 20px;
-    }}
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div style="font-size: 48px; margin-bottom: 16px;">🎮</div>
-    <h2>Steam Account Linked!</h2>
-    <div class="badge">{linked_account.in_game_name or linked_account.account_identifier}</div>
-    <p>Your Steam OpenID verification was successful. You can safely close this window.</p>
-  </div>
-  <script>
-    try {{
-      if (window.opener) {{
-        window.opener.postMessage({{
-          type: 'STEAM_LINKED_SUCCESS',
-          account: {json.dumps(data)}
-        }}, '*');
-        setTimeout(() => {{ window.close(); }}, 1200);
-      }}
-    }} catch (e) {{
-      console.error(e);
-    }}
-  </script>
-</body>
-</html>"""
-        return HTMLResponse(content=html_content, status_code=200)
 
     return ApiResponse.ok(
         data=data,
@@ -237,6 +120,8 @@ async def sync_dota2(
 
         if not account and account_id:
             account = await dota2_service.account_repo.get_by_id(account_id)
+            if account and account.user_id != current_user.id:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Game account not found.")
 
         target_acc_id = account.id if account else account_id or uuid.uuid4()
         background_tasks.add_task(

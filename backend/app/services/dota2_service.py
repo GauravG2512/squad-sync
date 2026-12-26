@@ -63,24 +63,12 @@ class Dota2Service:
 
     def get_steam_login_url(
         self,
-        return_to: str | None = None,
-        token: str | None = None,
     ) -> SteamLoginUrlResponse:
         """
         Construct Steam OpenID 2.0 authentication URL.
         """
         realm = settings.STEAM_REALM
         callback_url = settings.STEAM_RETURN_URL
-        if return_to:
-            from urllib.parse import urlparse
-            parsed = urlparse(return_to)
-            allowed_hosts = {"localhost", "127.0.0.1", "squadsync.gg"}
-            if parsed.hostname in allowed_hosts or not parsed.netloc:
-                callback_url = return_to
-
-        if token:
-            separator = "&" if "?" in callback_url else "?"
-            callback_url = f"{callback_url}{separator}token={token}"
 
         params = {
             "openid.ns": "http://specs.openid.net/auth/2.0",
@@ -119,7 +107,7 @@ class Dota2Service:
             auth_payload=openid_params,
         )
 
-        if not verification.is_valid:
+        if not verification.is_valid or not verification.is_owner:
             raise ValidationException(
                 verification.error_message or "Steam OpenID ownership verification failed"
             )
@@ -273,8 +261,7 @@ class Dota2Service:
         # 6. Upsert PlayerStat competitive record
         stat_attributes = {
             "rank": rank,
-            "rank_tier": telemetry.get("rank_tier"),
-            "rank_rating": mmr,
+            "rank_rating": mmr or 0,
             "matches_played": wins + losses,
             "wins": wins,
             "losses": losses,

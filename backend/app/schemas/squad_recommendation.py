@@ -16,8 +16,8 @@ class TeammateCandidateSchema(BaseModel):
     primary_role: str = Field(description="Primary tactical archetype e.g. Duelist, Controller")
     secondary_role: str | None = Field(default=None, description="Secondary flex role")
     rank: str = Field(description="Competitive rank tier")
-    mmr: int = Field(description="Skill rating / Elo")
-    win_rate: float = Field(description="Win percentage")
+    mmr: int | None = Field(description="Skill rating / Elo, null when the rank is unknown")
+    win_rate: float | None = Field(description="Win percentage, null without recorded matches")
     personality: str = Field(description="Persona moniker")
     synergy_highlights: list[str] = Field(default_factory=list, description="Specific co-op synergy reasons")
 
@@ -31,8 +31,8 @@ class BestSquadMemberSchema(BaseModel):
     primary_role: str = Field(description="Assigned/Primary tactical archetype")
     secondary_role: str | None = Field(default=None, description="Secondary flex role")
     rank: str = Field(description="Competitive rank tier")
-    mmr: int = Field(description="Skill rating / Elo")
-    win_rate: float = Field(description="Win percentage")
+    mmr: int | None = Field(description="Skill rating / Elo, null when the rank is unknown")
+    win_rate: float | None = Field(description="Win percentage, null without recorded matches")
 
     model_config = ConfigDict(from_attributes=True)
 

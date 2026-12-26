@@ -6,20 +6,25 @@ Unit and integration tests for Authentication and Security primitives:
 - Auth endpoints and error handling
 """
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import pytest
 from httpx import AsyncClient
 import jwt
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.constants import TokenTypes
 from app.core.security import (
     create_access_token,
+    create_password_reset_token,
     create_refresh_token,
     decode_token,
     get_password_hash,
+    password_claim,
     verify_password,
 )
+from app.models.user import User
 from app.schemas.auth import UserRegisterRequest
 
 
@@ -174,3 +179,44 @@ async def test_reset_password_invalid_token(client: AsyncClient):
     data = response.json()
     assert data["success"] is False
     assert "token" in data["message"].lower()
+
+
+@pytest.mark.asyncio
+async def test_password_reset_ends_old_logins_and_works_once(client: AsyncClient, db_session: AsyncSession):
+    """A reset link works once, and every login from before the reset stops working."""
+    url = "/api/v1/auth"
+    await client.post(f"{url}/register", json={"username": "reset_me", "email": "reset_me@example.com", "password": "Abcdef1!"})
+    old = (await client.post(f"{url}/login", json={"username_or_email": "reset_me", "password": "Abcdef1!"})).json()["data"]
+    headers = {"Authorization": f"Bearer {old['access_token']}"}
+    assert (await client.get(f"{url}/me", headers=headers)).status_code == 200
+
+    user = await db_session.scalar(select(User).where(User.username == "reset_me"))
+    token = create_password_reset_token(subject=str(user.id), extra_claims=password_claim(user.password_hash))
+    codes = [
+        (await client.post(f"{url}/reset-password", json={"token": token, "new_password": pw})).status_code
+        for pw in ("Newpass1!", "Newpass2!")
+    ]
+    assert codes == [200, 400]
+    assert (await client.get(f"{url}/me", headers=headers)).status_code == 401
+    assert (await client.post(f"{url}/refresh", json={"refresh_token": old["refresh_token"]})).status_code == 401
+    fresh = (await client.post(f"{url}/login", json={"username_or_email": "reset_me", "password": "Newpass1!"})).json()["data"]
+    assert (await client.post(f"{url}/refresh", json={"refresh_token": fresh["refresh_token"]})).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_lockout_ends_by_itself(client: AsyncClient, db_session: AsyncSession):
+    """5 wrong passwords block new logins for a while, but not the sessions that are already open."""
+    url = "/api/v1/auth"
+    good = {"username_or_email": "lock_me", "password": "Abcdef1!"}
+    await client.post(f"{url}/register", json={"username": "lock_me", "email": "lock_me@example.com", "password": "Abcdef1!"})
+    session = (await client.post(f"{url}/login", json=good)).json()["data"]
+    codes = [(await client.post(f"{url}/login", json={**good, "password": "wrong"})).status_code for _ in range(5)]
+    assert codes == [401, 401, 401, 401, 403]
+    assert (await client.post(f"{url}/login", json=good)).status_code == 403
+    assert (await client.get(f"{url}/me", headers={"Authorization": f"Bearer {session['access_token']}"})).status_code == 200
+
+    user = await db_session.scalar(select(User).where(User.username == "lock_me"))
+    await db_session.refresh(user)
+    user.raw_metadata = {"locked_until": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()}
+    await db_session.commit()
+    assert (await client.post(f"{url}/login", json=good)).status_code == 200

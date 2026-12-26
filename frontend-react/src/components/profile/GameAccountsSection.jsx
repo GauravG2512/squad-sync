@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { gameApi } from '../../api/gameApi';
 import { 
   Link2, 
@@ -32,6 +32,7 @@ export default function GameAccountsSection({ onAccountUpdated }) {
   const [isOAuthGuideOpen, setIsOAuthGuideOpen] = useState(false);
   const [oauthLoading, setOauthLoading] = useState(null);
   const [selectedStatPayload, setSelectedStatPayload] = useState(null);
+  const popupRef = useRef(null); // { type, window, state } of the open sign-in popup
 
   // Form State for Linking
   const [formData, setFormData] = useState({
@@ -78,9 +79,24 @@ export default function GameAccountsSection({ onAccountUpdated }) {
     fetchAccountsAndStats();
 
     const handleMessage = async (event) => {
-      if (event.data?.type === 'STEAM_LINKED_SUCCESS') {
+      // Only accept the answer from the sign-in popup this page opened
+      const popup = popupRef.current;
+      if (!popup || event.source !== popup.window || event.data?.type !== popup.type) return;
+      popupRef.current = null;
+      const { params } = event.data;
+      try {
+        if (popup.type === 'RIOT_RSO_RESPONSE') {
+          // The state proves this answer belongs to the sign-in started here
+          if (!params.code || params.state !== popup.state) throw new Error('Riot sign-in was not completed.');
+          await gameApi.handleRiotCallback(params.code, params.state);
+        } else {
+          await gameApi.handleSteamCallback(params);
+        }
         await fetchAccountsAndStats();
         if (onAccountUpdated) onAccountUpdated();
+      } catch (err) {
+        console.error('Failed to link account:', err);
+        alert(err.message || 'Failed to link the account.');
       }
     };
     window.addEventListener('message', handleMessage);
@@ -155,13 +171,13 @@ export default function GameAccountsSection({ onAccountUpdated }) {
     }
   };
 
-  const fillDemoAccount = (platform) => {
+  const choosePlatform = (platform) => {
     if (platform === 'riot') {
       setFormData({
         platform: 'riot',
         game_name: 'Valorant',
-        in_game_name: 'ValkyriePrime',
-        tagline: 'NA1',
+        in_game_name: '',
+        tagline: '',
         region: 'na',
         is_primary: true
       });
@@ -169,8 +185,8 @@ export default function GameAccountsSection({ onAccountUpdated }) {
       setFormData({
         platform: 'steam',
         game_name: 'CS2',
-        in_game_name: 'MiracleWorker',
-        tagline: '76561198000000001',
+        in_game_name: '',
+        tagline: '',
         region: 'na',
         is_primary: true
       });
@@ -181,28 +197,28 @@ export default function GameAccountsSection({ onAccountUpdated }) {
     setOauthLoading(`riot_${mode}`);
     try {
       if (mode === 'live') {
-        const res = await gameApi.getRiotLoginUrl();
+        const state = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+        const res = await gameApi.getRiotLoginUrl(state);
         const isConfigured = res?.data?.client_id_configured ?? res?.client_id_configured;
         const url = res?.data?.auth_url || res?.auth_url;
 
-        if (!isConfigured) {
-          const proceed = window.confirm(
-            "Live Riot Sign-On (RSO) requires an approved production Client ID & Secret from Riot Developer Portal (developer.riotgames.com), which is not yet set in backend/.env.\n\n" +
-            "Click 'OK' to link instantly using Sandbox 1-Click Verification (with authentic Valorant competitive rank & combat stats),\n" +
-            "or 'Cancel' to view the OAuth Deployment Guide."
-          );
-          if (proceed) {
-            await handleRiotQuickAuth('sandbox');
-          } else {
-            setIsOAuthGuideOpen(true);
-          }
-          return;
-        }
-
-        if (url) {
-          window.open(url, '_blank', 'width=800,height=600');
+        if (isConfigured && url) {
+          popupRef.current = {
+            type: 'RIOT_RSO_RESPONSE',
+            state,
+            window: window.open(url, '_blank', 'width=800,height=600'),
+          };
         } else {
-          alert('Could not retrieve Riot Sign-On URL. Check server configuration.');
+          // Personal Developer API key flow: open the link modal prefilled with Riot Games
+          setFormData({
+            platform: 'riot',
+            game_name: 'Valorant',
+            in_game_name: '',
+            tagline: '',
+            region: 'na',
+            is_primary: true
+          });
+          setIsModalOpen(true);
         }
       } else {
         // Sandbox instant verification
@@ -226,7 +242,10 @@ export default function GameAccountsSection({ onAccountUpdated }) {
         const res = await gameApi.getSteamLoginUrl();
         const url = res?.data?.login_url || res?.data?.auth_url || res?.login_url || res?.auth_url;
         if (url) {
-          window.open(url, '_blank', 'width=800,height=600');
+          popupRef.current = {
+            type: 'STEAM_OPENID_RESPONSE',
+            window: window.open(url, '_blank', 'width=800,height=600'),
+          };
         } else {
           alert('Could not retrieve Steam OpenID URL. Check server configuration.');
         }
@@ -341,12 +360,12 @@ export default function GameAccountsSection({ onAccountUpdated }) {
                 }}>
                   RIOT GAMES
                 </span>
-                <strong style={{ fontSize: '14px', color: '#ffffff' }}>Riot Sign-On (RSO)</strong>
+                <strong style={{ fontSize: '14px', color: '#ffffff' }}>Riot ID & API Key</strong>
               </div>
               <span style={{ fontSize: '11px', color: '#94a3b8' }}>Valorant • LoL</span>
             </div>
             <p style={{ color: '#cbd5e1', fontSize: '12px', margin: 0, lineHeight: 1.45 }}>
-              Authorize via official OAuth2 or execute instant sandbox telemetry verification.
+              Link your Riot ID (e.g. PlayerName#NA1) verified via your Riot Developer API key.
             </p>
           </div>
 
@@ -368,27 +387,29 @@ export default function GameAccountsSection({ onAccountUpdated }) {
                 color: '#ffffff'
               }}
             >
-              <ExternalLink size={12} />
-              <span>{oauthLoading === 'riot_live' ? 'Opening...' : 'Live OAuth Redirect'}</span>
+              <Link2 size={12} />
+              <span>{oauthLoading === 'riot_live' ? 'Opening...' : 'Link via Riot ID'}</span>
             </button>
-            <button
-              type="button"
-              className="glassBtn"
-              onClick={() => handleRiotQuickAuth('sandbox')}
-              disabled={oauthLoading === 'riot_sandbox'}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '7px 12px',
-                fontSize: '11px',
-                color: '#f43f5e',
-                borderColor: 'rgba(244, 63, 94, 0.3)'
-              }}
-            >
-              <Zap size={12} />
-              <span>{oauthLoading === 'riot_sandbox' ? 'Linking...' : 'Sandbox 1-Click'}</span>
-            </button>
+            {import.meta.env.DEV && (
+              <button
+                type="button"
+                className="glassBtn"
+                onClick={() => handleRiotQuickAuth('sandbox')}
+                disabled={oauthLoading === 'riot_sandbox'}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '7px 12px',
+                  fontSize: '11px',
+                  color: '#f43f5e',
+                  borderColor: 'rgba(244, 63, 94, 0.3)'
+                }}
+              >
+                <Zap size={12} />
+                <span>{oauthLoading === 'riot_sandbox' ? 'Linking...' : 'Sandbox 1-Click'}</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -447,24 +468,26 @@ export default function GameAccountsSection({ onAccountUpdated }) {
               <ExternalLink size={12} />
               <span>{oauthLoading === 'steam_live' ? 'Opening...' : 'Live OpenID Redirect'}</span>
             </button>
-            <button
-              type="button"
-              className="glassBtn"
-              onClick={() => handleSteamQuickAuth('sandbox')}
-              disabled={oauthLoading === 'steam_sandbox'}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '7px 12px',
-                fontSize: '11px',
-                color: '#22d3ee',
-                borderColor: 'rgba(34, 211, 238, 0.3)'
-              }}
-            >
-              <Zap size={12} />
-              <span>{oauthLoading === 'steam_sandbox' ? 'Linking...' : 'Sandbox 1-Click'}</span>
-            </button>
+            {import.meta.env.DEV && (
+              <button
+                type="button"
+                className="glassBtn"
+                onClick={() => handleSteamQuickAuth('sandbox')}
+                disabled={oauthLoading === 'steam_sandbox'}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '7px 12px',
+                  fontSize: '11px',
+                  color: '#22d3ee',
+                  borderColor: 'rgba(34, 211, 238, 0.3)'
+                }}
+              >
+                <Zap size={12} />
+                <span>{oauthLoading === 'steam_sandbox' ? 'Linking...' : 'Sandbox 1-Click'}</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -508,7 +531,7 @@ export default function GameAccountsSection({ onAccountUpdated }) {
               type="button"
               className="glassBtn"
               onClick={() => {
-                fillDemoAccount('riot');
+                choosePlatform('riot');
                 setIsModalOpen(true);
               }}
               style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 18px', color: '#ff4655', borderColor: 'rgba(255, 70, 85, 0.4)' }}
@@ -519,7 +542,7 @@ export default function GameAccountsSection({ onAccountUpdated }) {
               type="button"
               className="glassBtn"
               onClick={() => {
-                fillDemoAccount('steam');
+                choosePlatform('steam');
                 setIsModalOpen(true);
               }}
               style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 18px', color: '#22d3ee', borderColor: 'rgba(34, 211, 238, 0.4)' }}
@@ -669,7 +692,7 @@ export default function GameAccountsSection({ onAccountUpdated }) {
                       <Trophy size={12} color="#f59e0b" /> Competitive Rank
                     </span>
                     <strong style={{ fontSize: '14px', color: '#ffffff', fontFamily: "'Space Grotesk', sans-serif" }}>
-                      {stats?.current_rank || 'Ascendant 2'}
+                      {stats?.rank || 'No stats yet'}
                     </strong>
                   </div>
 
@@ -679,7 +702,7 @@ export default function GameAccountsSection({ onAccountUpdated }) {
                       <Flame size={12} color="#f43f5e" /> K/D Ratio
                     </span>
                     <strong style={{ fontSize: '14px', color: '#22d3ee', fontFamily: "'Space Grotesk', sans-serif" }}>
-                      {stats?.kd_ratio ? stats.kd_ratio.toFixed(2) : '1.34'}
+                      {stats?.kd_ratio ? stats.kd_ratio.toFixed(2) : '—'}
                     </strong>
                   </div>
 
@@ -689,7 +712,7 @@ export default function GameAccountsSection({ onAccountUpdated }) {
                       <Activity size={12} color="#10b981" /> Win Rate
                     </span>
                     <strong style={{ fontSize: '14px', color: '#10b981', fontFamily: "'Space Grotesk', sans-serif" }}>
-                      {stats?.win_rate ? `${(stats.win_rate * 100).toFixed(1)}%` : '58.4%'}
+                      {stats?.matches_played ? `${stats.win_rate.toFixed(1)}%` : '—'}
                     </strong>
                   </div>
 
@@ -699,7 +722,7 @@ export default function GameAccountsSection({ onAccountUpdated }) {
                       <Crosshair size={12} color="#8b5cf6" /> Headshot %
                     </span>
                     <strong style={{ fontSize: '14px', color: '#c084fc', fontFamily: "'Space Grotesk', sans-serif" }}>
-                      {stats?.headshot_percentage ? `${(stats.headshot_percentage * 100).toFixed(1)}%` : '26.8%'}
+                      {stats?.headshot_percentage ? `${stats.headshot_percentage.toFixed(1)}%` : '—'}
                     </strong>
                   </div>
 
@@ -709,7 +732,7 @@ export default function GameAccountsSection({ onAccountUpdated }) {
                       <Layers size={12} color="#38bdf8" /> Matches
                     </span>
                     <strong style={{ fontSize: '14px', color: '#ffffff', fontFamily: "'Space Grotesk', sans-serif" }}>
-                      {stats ? `${stats.wins}W / ${stats.losses}L` : '42W / 28L'}
+                      {stats ? `${stats.wins}W / ${stats.losses}L` : '—'}
                     </strong>
                   </div>
                 </div>
@@ -803,51 +826,6 @@ export default function GameAccountsSection({ onAccountUpdated }) {
                 <span style={{ color: '#94a3b8', fontSize: '12px' }}>
                   Verify ownership and sync real-time combat performance
                 </span>
-              </div>
-            </div>
-
-            {/* PRE-FILL SHORTCUTS */}
-            <div style={{
-              padding: '12px 14px',
-              borderRadius: '12px',
-              background: 'rgba(34, 211, 238, 0.06)',
-              border: '1px solid rgba(34, 211, 238, 0.2)',
-              marginBottom: '20px'
-            }}>
-              <span style={{ fontSize: '11px', color: '#22d3ee', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px', display: 'block', marginBottom: '6px' }}>
-                ⚡ One-Click Demo Credentials
-              </span>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  onClick={() => fillDemoAccount('riot')}
-                  style={{
-                    padding: '4px 10px',
-                    borderRadius: '6px',
-                    background: 'rgba(255, 70, 85, 0.2)',
-                    border: '1px solid #ff4655',
-                    color: '#ffffff',
-                    fontSize: '11px',
-                    cursor: 'pointer'
-                  }}
-                >
-                  Fill Riot (ValkyriePrime#NA1)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => fillDemoAccount('steam')}
-                  style={{
-                    padding: '4px 10px',
-                    borderRadius: '6px',
-                    background: 'rgba(56, 189, 248, 0.2)',
-                    border: '1px solid #38bdf8',
-                    color: '#ffffff',
-                    fontSize: '11px',
-                    cursor: 'pointer'
-                  }}
-                >
-                  Fill Steam (MiracleWorker)
-                </button>
               </div>
             </div>
 

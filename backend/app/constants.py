@@ -20,6 +20,9 @@ class TokenTypes(StrEnum):
     PASSWORD_RESET = "password_reset"
 
 
+# How long 5 wrong passwords block new logins
+LOCKOUT_MINUTES = 15
+
 # API Defaults
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100

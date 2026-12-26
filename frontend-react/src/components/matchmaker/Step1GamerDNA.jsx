@@ -71,6 +71,7 @@ export default function Step1GamerDNA({ onComplete, initialProfile }) {
   });
 
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(null);
   const [passScale, setPassScale] = useState(false);
 
   // Recalculate traits whenever selected answers change
@@ -114,6 +115,7 @@ export default function Step1GamerDNA({ onComplete, initialProfile }) {
 
   const handleContinue = async () => {
     setSaving(true);
+    setSaveError(null);
     setPassScale(true);
     setTimeout(() => setPassScale(false), 300);
 
@@ -127,14 +129,11 @@ export default function Step1GamerDNA({ onComplete, initialProfile }) {
 
     try {
       await matchmakerApi.generateDNA(payload);
+      onComplete(payload);
     } catch (err) {
-      console.warn('Backend DNA generation completed or using local cache:', err);
+      setSaveError(err.message || 'Could not save your Gamer DNA. Please try again.');
+      setSaving(false);
     }
-
-    localStorage.setItem('squadsync_dna_submitted', 'true');
-    localStorage.setItem('squadsync_dna_profile', JSON.stringify(payload));
-    setSaving(false);
-    onComplete(payload);
   };
 
   // Derive dynamic title & synergy tier
@@ -219,6 +218,11 @@ export default function Step1GamerDNA({ onComplete, initialProfile }) {
             <span>{saving ? 'Saving DNA Telemetry...' : 'Confirm DNA & Choose Game'}</span>
             <ArrowRight size={15} />
           </button>
+          {saveError && (
+            <p role="alert" style={{ color: 'var(--rose)', fontSize: '13px', margin: '8px 0 0' }}>
+              Not saved: {saveError}
+            </p>
+          )}
         </div>
 
         {/* GAMER PASS PREVIEW COLUMN */}

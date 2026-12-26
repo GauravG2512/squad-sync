@@ -14,6 +14,7 @@ import uuid
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from app.core.dependencies import CurrentUser, RiotServiceDep
+from app.routers.api_v1.oauth_popup import CallbackUser, popup_response
 from app.schemas.common import ApiResponse
 from app.schemas.riot import (
     RiotLoginUrlResponse,
@@ -50,7 +51,6 @@ async def get_rso_login_url(
 
 @router.get(
     "/riot/callback",
-    response_model=ApiResponse[dict[str, Any]],
     summary="RSO OAuth2 Callback & Token Verification",
     description=(
         "Processes the callback redirect from Riot Sign-On. Exchanges the authorization code for tokens, "
@@ -58,11 +58,16 @@ async def get_rso_login_url(
     ),
 )
 async def rso_callback(
-    code: str = Query(..., description="RSO authorization code returned in callback redirect"),
-    current_user: CurrentUser = None,  # type: ignore
-    riot_service: RiotServiceDep = None,  # type: ignore
+    current_user: CallbackUser,
+    riot_service: RiotServiceDep,
+    code: str | None = Query(None, description="RSO authorization code returned in callback redirect"),
     state: str | None = Query(None, description="Optional OAuth2 state returned by provider"),
-) -> ApiResponse[dict[str, Any]]:
+) -> Any:
+    if current_user is None:
+        return popup_response("Riot", "RIOT_RSO_RESPONSE")
+    if not code:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Riot sign-in was not completed.")
+
     linked_account = await riot_service.handle_rso_callback(
         user_id=current_user.id,
         code=code,

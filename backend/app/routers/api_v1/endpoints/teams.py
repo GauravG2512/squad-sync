@@ -8,7 +8,7 @@ from fastapi import APIRouter, status
 
 from app.core.dependencies import CurrentUser, DatabaseSession
 from app.schemas.common import ApiResponse
-from app.schemas.team import TeamCreate, TeamInviteRequest, TeamResponse
+from app.schemas.team import TeamCreate, TeamInviteAction, TeamInviteRequest, TeamInviteResponse, TeamResponse
 from app.services.team_service import TeamService
 
 router = APIRouter()
@@ -19,7 +19,7 @@ router = APIRouter()
     response_model=ApiResponse[TeamResponse],
     status_code=status.HTTP_201_CREATED,
     summary="Create Persistent Squad",
-    description="Creates a squad from AI recommendations or custom formation with initial members.",
+    description="Creates a squad from AI recommendations or custom formation and invites the chosen players.",
 )
 async def create_squad(
     payload: TeamCreate,
@@ -47,6 +47,51 @@ async def get_my_squads(
 
 
 @router.get(
+    "/invites",
+    response_model=ApiResponse[list[TeamInviteResponse]],
+    summary="Get My Squad Invitations",
+    description="Lists squad invitations waiting for the authenticated gamer's answer.",
+)
+async def get_my_invites(
+    current_user: CurrentUser,
+    db: DatabaseSession,
+):
+    invites = await TeamService(db).get_my_invites(current_user.id)
+    return ApiResponse.ok(data=invites, message="Squad invitations retrieved successfully.")
+
+
+@router.put(
+    "/invites/{invite_id}",
+    response_model=ApiResponse[bool],
+    summary="Answer Squad Invitation",
+    description="Accepts or declines a squad invitation. Returns true if the gamer joined.",
+)
+async def respond_to_invite(
+    invite_id: uuid.UUID,
+    payload: TeamInviteAction,
+    current_user: CurrentUser,
+    db: DatabaseSession,
+):
+    joined = await TeamService(db).respond_to_invite(invite_id, current_user.id, payload.action)
+    return ApiResponse.ok(data=joined, message="You joined the squad." if joined else "Invitation declined.")
+
+
+@router.delete(
+    "/invites/{invite_id}",
+    response_model=ApiResponse[bool],
+    summary="Cancel Squad Invitation",
+    description="Withdraws a pending invitation. Restricted to the squad leader.",
+)
+async def cancel_invite(
+    invite_id: uuid.UUID,
+    current_user: CurrentUser,
+    db: DatabaseSession,
+):
+    await TeamService(db).cancel_invite(invite_id, current_user.id)
+    return ApiResponse.ok(data=True, message="Invitation cancelled.")
+
+
+@router.get(
     "/{team_id}",
     response_model=ApiResponse[TeamResponse],
     summary="Get Squad Details",
@@ -66,7 +111,7 @@ async def get_squad_details(
     "/{team_id}/invite",
     response_model=ApiResponse[TeamResponse],
     summary="Invite Member to Squad",
-    description="Adds a gamer into the squad roster with a defined tactical role (max 5 players).",
+    description="Invites a gamer with a defined tactical role. They join after accepting (max 5 players).",
 )
 async def invite_member(
     team_id: uuid.UUID,
@@ -76,7 +121,7 @@ async def invite_member(
 ):
     service = TeamService(db)
     team = await service.add_member(team_id=team_id, current_user_id=current_user.id, invite=payload)
-    return ApiResponse.ok(data=team, message="Player added to squad roster.")
+    return ApiResponse.ok(data=team, message="Invitation sent.")
 
 
 @router.delete(

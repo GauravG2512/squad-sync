@@ -10,7 +10,7 @@ services:
       POSTGRES_PASSWORD: root
       POSTGRES_DB: squadsync_db
     ports:
-      # Expose on 5431 (configured default) and 5432
+      # Port 5431 on this computer, so it does not clash with an installed PostgreSQL on 5432
       - "5431:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data

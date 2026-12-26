@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { matchmakerApi } from '../../api/matchmakerApi';
 import StepIndicator from './StepIndicator';
 import Step1GamerDNA from './Step1GamerDNA';
 import Step2SelectGame from './Step2SelectGame';
@@ -9,14 +10,17 @@ export default function MatchmakerDashboard({ onNavigateTab, onOpenChat }) {
   const [currentStep, setCurrentStep] = useState(1);
   const [selectedGame, setSelectedGame] = useState('VALORANT');
   const [isDnaSaved, setIsDnaSaved] = useState(false);
+  const [checking, setChecking] = useState(true);
 
   useEffect(() => {
-    const hasDna = localStorage.getItem('squadsync_dna_submitted') === 'true';
-    if (hasDna) {
-      setIsDnaSaved(true);
-      // If user already saved DNA, default to Step 2
-      setCurrentStep(2);
-    }
+    // If the user already saved DNA, start at Step 2
+    matchmakerApi.getDNA()
+      .then(() => {
+        setIsDnaSaved(true);
+        setCurrentStep((step) => Math.max(step, 2));
+      })
+      .catch(() => {})
+      .finally(() => setChecking(false));
   }, []);
 
   const handleDnaComplete = (profile) => {
@@ -35,6 +39,8 @@ export default function MatchmakerDashboard({ onNavigateTab, onOpenChat }) {
   const handleSquadModeCreate = () => {
     setCurrentStep(4);
   };
+
+  if (checking) return null;
 
   return (
     <div style={{ width: '100%', maxWidth: '1200px', margin: '0 auto' }}>

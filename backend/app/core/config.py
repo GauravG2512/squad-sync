@@ -48,7 +48,8 @@ class Settings(BaseSettings):
     # --------------------------------------------------------------------------
     APP_NAME: str = "SquadSync"
     APP_VERSION: str = "0.1.0"
-    ENVIRONMENT: Environment = Environment.DEVELOPMENT
+    # Development exposes demo accounts and reset tokens, so it must be chosen explicitly
+    ENVIRONMENT: Environment = Environment.PRODUCTION
     DEBUG: bool = False
 
     # --------------------------------------------------------------------------
@@ -161,9 +162,11 @@ class Settings(BaseSettings):
     def validate_production_security(self) -> "Settings":
         """Enforces strong cryptographic secrets in staging and production environments."""
         if self.ENVIRONMENT in (Environment.PRODUCTION, Environment.STAGING):
-            if "insecure-secret-key" in self.SECRET_KEY or len(self.SECRET_KEY) < 32:
+            placeholders = ("insecure-secret-key", "change-me")
+            if any(p in self.SECRET_KEY for p in placeholders) or len(self.SECRET_KEY) < 32:
                 raise ValueError(
-                    "SECRET_KEY must be a cryptographically secure string of at least 32 characters in production/staging environments."
+                    "SECRET_KEY must be a cryptographically secure string of at least 32 characters in production/staging environments. "
+                    "For local work, set ENVIRONMENT=development in backend/.env."
                 )
         return self
 

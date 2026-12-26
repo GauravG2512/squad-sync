@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from app.models.game_account import GameAccount
+from app.core.config import settings
 from app.providers.dto import (
     AccountVerificationResult,
     ProviderProfileData,
@@ -58,6 +59,8 @@ async def test_steam_provider_verify_openid_success():
     claimed_id = f"https://steamcommunity.com/openid/id/{valid_steam_id}"
     auth_payload = {
         "openid.sig": "test_signature",
+        "openid.signed": "claimed_id,return_to",
+        "openid.return_to": settings.STEAM_RETURN_URL,
         "openid.claimed_id": claimed_id,
     }
 
@@ -85,8 +88,14 @@ async def test_steam_provider_verify_openid_success():
         result = await provider.verify_account(valid_steam_id, auth_payload=auth_payload)
 
     assert result.is_valid
+    assert result.is_owner
     assert result.account_identifier == valid_steam_id
     assert result.in_game_name == "GabeNewell"
+
+    # A login signed for another website must not count here
+    other_site = {**auth_payload, "openid.return_to": "https://evil.example/callback"}
+    replayed = await provider.verify_account(valid_steam_id, auth_payload=other_site)
+    assert not replayed.is_valid
     assert result.region == "US"
     assert result.metadata["steam_id"] == valid_steam_id
 
@@ -181,6 +190,7 @@ async def test_steam_provider_verify_profile_fetch_fallback():
         result = await provider.verify_account(valid_steam_id)
 
     assert result.is_valid
+    assert not result.is_owner  # typing a SteamID proves nothing
     assert result.in_game_name == f"SteamUser_{valid_steam_id[-4:]}"
 
 

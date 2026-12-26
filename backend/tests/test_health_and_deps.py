@@ -19,7 +19,7 @@ from app.core.dependencies import (
     get_current_user,
     get_db,
 )
-from app.core.security import create_access_token, create_refresh_token
+from app.core.security import create_access_token, create_refresh_token, password_claim
 from app.main import app
 from app.models.user import User
 from app.services.user_service import UserService
@@ -63,7 +63,7 @@ async def test_health_check_degraded_on_db_failure():
 async def test_get_current_user_valid():
     """Test get_current_user returns User for valid access token."""
     user_id = uuid.uuid4()
-    token = create_access_token(subject=str(user_id))
+    token = create_access_token(subject=str(user_id), extra_claims=password_claim("fakehash"))
     now = datetime.now(timezone.utc)
     mock_user = User(
         id=user_id,

@@ -94,16 +94,15 @@ export default function InviteTeammateModal({ isOpen, onClose, squad, onMemberIn
       triggerAppNotification({
         id: `inv-${Date.now()}`,
         type: 'squad_invited',
-        title: 'Player Recruited',
-        message: `${selectedUser.gamer_tag || selectedUser.username} added to ${squad.name} as ${selectedRole}!`,
+        title: 'Invitation Sent',
+        message: `${selectedUser.gamer_tag || selectedUser.username} was invited to ${squad.name} as ${selectedRole}.`,
         time: 'Just now',
         read: false,
       });
 
       onClose();
     } catch (err) {
-      const detail = err.response?.data?.detail || err.response?.data?.message || 'Failed to invite player.';
-      setErrorMsg(detail);
+      setErrorMsg(err.message || 'Failed to invite player.');
     } finally {
       setInviting(false);
     }
@@ -111,7 +110,7 @@ export default function InviteTeammateModal({ isOpen, onClose, squad, onMemberIn
 
   if (!isOpen) return null;
 
-  const existingMemberIds = new Set((squad.members || []).map((m) => m.user_id));
+  const existingMemberIds = new Set([...(squad.members || []), ...(squad.pending_invites || [])].map((m) => m.user_id));
   const availableFriends = friends.filter((f) => !existingMemberIds.has(f.user_id));
 
   return (
@@ -335,7 +334,7 @@ export default function InviteTeammateModal({ isOpen, onClose, squad, onMemberIn
 
                     {isAlreadyIn ? (
                       <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-geistmono)' }}>
-                        Already in squad
+                        In squad or invited
                       </span>
                     ) : isSelected ? (
                       <div style={{ color: 'var(--cyan)', display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', fontWeight: 600 }}>

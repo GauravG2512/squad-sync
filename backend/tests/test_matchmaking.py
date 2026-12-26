@@ -10,6 +10,8 @@ Unit and integration tests for Matchmaking Engine:
 import uuid
 from httpx import AsyncClient
 import pytest
+from sqlalchemy import update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.matchmaking.engine import MatchmakingEngine, SquadOptimizer
 from app.core.matchmaking.evaluators import (
@@ -19,6 +21,9 @@ from app.core.matchmaking.evaluators import (
     TeamBalanceEvaluator,
 )
 from app.core.matchmaking.rank_scaler import normalize_rank_to_mmr
+from app.models.friendship import Friendship
+from app.models.gamer_profile import GamerProfile
+from app.models.user import User
 from app.schemas.matchmaking import MatchmakingCandidate
 
 
@@ -41,6 +46,13 @@ def test_rank_scaler_normalization():
 
     # CS2 Premier / Tiers
     assert normalize_rank_to_mmr("Global Elite") == 3200
+    assert normalize_rank_to_mmr("Master Guardian II") == 1900
+    assert normalize_rank_to_mmr("Distinguished Master Guardian") == 2200
+    assert normalize_rank_to_mmr("Legendary Eagle Master") == 2500
+    assert normalize_rank_to_mmr("Gold Nova 3") == 1600 + 120
+    assert normalize_rank_to_mmr("Guardian") == 1250  # Dota 2
+    assert normalize_rank_to_mmr("Master") == 2800
+    assert normalize_rank_to_mmr("Grandmaster") == 3100
     premier_mmr = normalize_rank_to_mmr("18,500")
     assert 2000 <= premier_mmr <= 3000
 
@@ -233,10 +245,42 @@ def test_squad_optimizer_selection():
 # 4. FastAPI Endpoint Integration Tests
 # ==============================================================================
 
+async def _add_player(db_session: AsyncSession, name: str, games: list[str] | None = None) -> User:
+    user = User(id=uuid.uuid4(), username=name, email=f"{name}@squadsync.gg", password_hash="x", is_active=True)
+    db_session.add(user)
+    await db_session.flush()
+    db_session.add(GamerProfile(user_id=user.id, display_name=name, preferred_games=games or []))
+    await db_session.commit()
+    return user
+
+
 @pytest.mark.asyncio
-async def test_matchmaking_compatibility_api(authenticated_client: AsyncClient, mock_user):
+async def test_candidates_are_real_players_of_the_game(authenticated_client: AsyncClient, db_session: AsyncSession, mock_user: User):
+    """Only players of the chosen game are listed, without blocked ones and without invented data."""
+    await _add_player(db_session, "cand_cs", ["CS2"])
+    await _add_player(db_session, "cand_valo", ["Valorant"])
+    for name, games in (("one_game", ["CS2"]), ("two_games", ["CS2", "Valorant"])):
+        player = await _add_player(db_session, name, games)
+        await db_session.execute(update(GamerProfile).where(GamerProfile.user_id == player.id).values(rank="Gold 2"))
+    blocked = await _add_player(db_session, "cand_blocked", ["CS2"])
+    db_session.add(Friendship(requester_id=blocked.id, addressee_id=mock_user.id, status="BLOCKED"))
+    await db_session.commit()
+
+    res = await authenticated_client.get("/api/v1/matchmaking/candidates?game_name=cs2&limit=100")
+    found = {c["username"]: c for c in res.json()["data"]}
+    assert "cand_cs" in found
+    assert not {"cand_valo", "cand_blocked"} & found.keys()
+    assert found["cand_cs"]["rank"] is None
+    assert found["one_game"]["rank"] == "Gold 2"
+    assert found["two_games"]["rank"] is None  # unclear which game the typed rank is for
+    assert found["cand_cs"]["win_rate"] is None
+    assert found["cand_cs"]["role"] == "Flex"
+
+
+@pytest.mark.asyncio
+async def test_matchmaking_compatibility_api(authenticated_client: AsyncClient, db_session: AsyncSession):
     """Test POST /api/v1/matchmaking/compatibility returns 200 with breakdown."""
-    target_id = uuid.uuid4()
+    target_id = (await _add_player(db_session, "compat_target")).id
     payload = {
         "target_user_id": str(target_id),
         "game_name": "Valorant",
@@ -273,11 +317,9 @@ async def test_matchmaking_recommend_squad_api(authenticated_client: AsyncClient
 
 
 @pytest.mark.asyncio
-async def test_matchmaking_evaluate_team_api(authenticated_client: AsyncClient):
+async def test_matchmaking_evaluate_team_api(authenticated_client: AsyncClient, db_session: AsyncSession):
     """Test POST /api/v1/matchmaking/evaluate-team returns team balance and missing roles."""
-    p1 = uuid.uuid4()
-    p2 = uuid.uuid4()
-    p3 = uuid.uuid4()
+    p1, p2, p3 = [(await _add_player(db_session, f"eval_{i}")).id for i in range(3)]
 
     payload = {
         "user_ids": [str(p1), str(p2), str(p3)],
@@ -295,6 +337,11 @@ async def test_matchmaking_evaluate_team_api(authenticated_client: AsyncClient):
     assert "role_distribution" in squad
     assert "warnings" in squad
     assert "reasons" in squad
+    assert {m["username"] for m in squad["members"]} == {"eval_0", "eval_1", "eval_2"}
+
+    payload["user_ids"][0] = str(uuid.uuid4())
+    unknown = await authenticated_client.post("/api/v1/matchmaking/evaluate-team", json=payload)
+    assert unknown.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -303,3 +350,4 @@ async def test_matchmaking_unauthenticated(client: AsyncClient):
     payload = {"target_user_id": str(uuid.uuid4())}
     res = await client.post("/api/v1/matchmaking/compatibility", json=payload)
     assert res.status_code == 401
+    assert (await client.get("/api/v1/matchmaking/candidates")).status_code == 401

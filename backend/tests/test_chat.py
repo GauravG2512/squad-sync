@@ -2,11 +2,13 @@
 Automated unit & integration tests for Real-Time Chat & WebSockets (SRS 4.8 & NF-1.4).
 """
 
+from unittest.mock import AsyncMock, patch
 import uuid
 from fastapi.testclient import TestClient
 from httpx import AsyncClient
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.websockets import WebSocketDisconnect
 
 from app.core.security import create_access_token, get_password_hash
 from app.core.websocket_manager import ws_manager
@@ -98,27 +100,43 @@ async def test_squad_chat_history_br3_isolation(authenticated_client: AsyncClien
     assert forbidden_res.status_code == 403
 
 
-def test_websocket_chat_auth_and_messaging():
-    """Test WebSocket connection with JWT authentication and ping/pong."""
-    client = TestClient(app)
+@pytest.mark.asyncio
+async def test_history_returns_newest_messages(authenticated_client: AsyncClient, db_session: AsyncSession, mock_user: User):
+    """A limited history must hold the latest messages, oldest first, with the text unchanged."""
+    friend = User(id=uuid.uuid4(), username="long_chat", email="long@squadsync.gg", password_hash="x", is_active=True)
+    db_session.add(friend)
+    await db_session.commit()
 
-    # 1. Missing / Invalid token -> Connection rejected
-    with pytest.raises(Exception):
+    from app.services.chat_service import ChatService
+    service = ChatService(db_session)
+    for text in ("first", "it's <3", "last"):
+        await service.save_message(sender_id=mock_user.id, content=text, recipient_id=friend.id)
+
+    res = await authenticated_client.get(f"/api/v1/chat/direct/{friend.id}?limit=2")
+    assert [m["content"] for m in res.json()["data"]] == ["it's <3", "last"]
+
+
+def test_websocket_chat_auth_and_messaging():
+    """Only active users can connect, and one bad message does not end the session."""
+    client = TestClient(app)
+    user = User(id=uuid.uuid4(), username="ws_user", email="ws@squadsync.gg", password_hash="x", is_active=True, is_locked=False)
+    url = f"/api/v1/chat/ws?token={create_access_token(subject=str(user.id))}"
+
+    with pytest.raises(WebSocketDisconnect):
         with client.websocket_connect("/api/v1/chat/ws?token=invalid_token"):
             pass
 
-    # 2. Valid token -> Connection accepted
-    user_id = uuid.uuid4()
-    valid_token = create_access_token(subject=str(user_id))
+    with patch("app.routers.api_v1.endpoints.chat.get_current_user", AsyncMock(return_value=user)):
+        with client.websocket_connect(url) as websocket:
+            websocket.send_json({"type": "direct_message", "recipient_id": "not-a-uuid", "content": "hi"})
+            assert websocket.receive_json()["type"] == "error"
 
-    with client.websocket_connect(f"/api/v1/chat/ws?token={valid_token}") as websocket:
-        # Test ping / pong
-        websocket.send_json({"type": "ping"})
-        response = websocket.receive_json()
-        assert response == {"type": "pong"}
+            websocket.send_json({"type": "ping"})
+            assert websocket.receive_json() == {"type": "pong"}
+            assert ws_manager.is_user_online(user.id) is True
+        assert ws_manager.is_user_online(user.id) is False
 
-        # Verify presence is ONLINE
-        assert ws_manager.is_user_online(user_id) is True
-
-    # Sockets closed -> verify presence updated
-    assert ws_manager.is_user_online(user_id) is False
+        user.is_active = False
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect(url):
+                pass

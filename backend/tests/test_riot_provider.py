@@ -126,57 +126,18 @@ async def test_rso_code_exchange_and_userinfo():
         auth_payload={"code": "auth_code_555"},
     )
     assert verification.is_valid is True
+    assert verification.is_owner is True
     assert verification.account_identifier == "puuid-verified-998877665544"
 
 
 # ==============================================================================
-# 3. Required Fields Normalization & Raw Storage Tests
+# 3. Stats Tests
 # ==============================================================================
 
 @pytest.mark.asyncio
-async def test_riot_provider_fetch_stats_normalized_fields():
-    """
-    Verify fetch_stats extracts and populates all 6 required fields:
-    - PUUID
-    - Summoner Name
-    - Rank
-    - Current Season
-    - Preferred Agent
-    - Competitive Tier
-    """
-    provider = RiotProvider()
-    puuid = "puuid-valk-1234567890-test"
-
-    stats = await provider.fetch_stats(
-        account_identifier=puuid,
-        season="Episode 8: Act 3",
-        competitive_tier=26,  # Immortal 3
-        preferred_agent="Reyna",
-        summoner_name="Valkyrie#NA1",
-        wins=85,
-        losses=35,
-    )
-
-    assert len(stats) == 1
-    stat = stats[0]
-
-    # Model assertions
-    assert stat.season == "Episode 8: Act 3"
-    assert stat.rank == "Immortal 3"
-    assert stat.rank_tier == 26
-    assert stat.matches_played == 120
-    assert stat.wins == 85
-    assert stat.losses == 35
-    assert stat.win_rate == 70.83
-
-    # Raw telemetry verification
-    raw = stat.raw_stats
-    assert raw["puuid"] == puuid
-    assert raw["summoner_name"] == "Valkyrie#NA1"
-    assert raw["rank"] == "Immortal 3"
-    assert raw["current_season"] == "Episode 8: Act 3"
-    assert raw["preferred_agent"] == "Reyna"
-    assert raw["competitive_tier"] == 26
+async def test_riot_provider_returns_no_invented_stats():
+    """Riot stats need a production API key, so none are returned instead of fake ones."""
+    assert await RiotProvider().fetch_stats(account_identifier="puuid-valk-1234567890-test") == []
 
 
 # ==============================================================================
@@ -196,6 +157,7 @@ async def test_riot_service_handle_rso_callback():
 
     mock_riot_provider.verify_account.return_value = AccountVerificationResult(
         is_valid=True,
+        is_owner=True,
         account_identifier=puuid,
         in_game_name="TenZ",
         tagline="NA1",
@@ -303,6 +265,7 @@ async def test_riot_service_sync_persists_raw_and_stats():
     assert res.win_rate == 75.0
     assert mock_account_repo.update.called
     assert mock_stat_repo.upsert_stat.called
+    PlayerStat(**mock_stat_repo.upsert_stat.call_args.kwargs["stat_attributes"])
 
 
 # ==============================================================================
@@ -397,3 +360,14 @@ async def test_riot_get_me_endpoint(authenticated_client: AsyncClient, mock_user
         assert json_data["data"]["rank"] == "Radiant"
     finally:
         app.dependency_overrides.pop(get_riot_service, None)
+
+
+@pytest.mark.asyncio
+async def test_riot_callback_page_and_auth(client: AsyncClient):
+    """The popup gets a page that passes Riot's answer on; an API call without login is refused."""
+    url = "/api/v1/games/riot/callback?code=abc&state=xyz"
+    page = await client.get(url, headers={"Accept": "text/html"})
+    assert page.status_code == 200
+    assert "RIOT_RSO_RESPONSE" in page.text
+    assert "abc" not in page.text
+    assert (await client.get(url)).status_code == 401

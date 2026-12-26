@@ -85,7 +85,7 @@ class GameAccountRepository(BaseRepository[GameAccount]):
         if game_name:
             conditions.append(GameAccount.game_name.ilike(game_name.strip()))
 
-        stmt = select(GameAccount).where(and_(*conditions))
+        stmt = select(GameAccount).where(and_(*conditions)).limit(1)  # sign-in can leave two primaries
         result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
 
@@ -125,7 +125,7 @@ class GameAccountRepository(BaseRepository[GameAccount]):
         in_game_name: str | None = None,
         tagline: str | None = None,
         region: str | None = None,
-        is_verified: bool = True,
+        is_verified: bool | None = None,
     ) -> GameAccount | None:
         """Update synchronized profile telemetry on an account."""
         account = await self.get_by_id(account_id)
@@ -134,7 +134,8 @@ class GameAccountRepository(BaseRepository[GameAccount]):
 
         account.raw_profile_data = raw_data
         account.last_synced_at = datetime.now(timezone.utc)
-        account.is_verified = is_verified
+        if is_verified is not None:
+            account.is_verified = is_verified
 
         if in_game_name:
             account.in_game_name = in_game_name

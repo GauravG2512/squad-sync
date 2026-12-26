@@ -1,0 +1,3 @@
+[run]
+# SQLAlchemy async runs database code in greenlets; without this, tested lines count as missed
+concurrency = thread,greenlet

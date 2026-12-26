@@ -64,6 +64,7 @@ class RiotService:
         return RiotLoginUrlResponse(
             auth_url=auth_url,
             client_id_configured=bool(self.riot_provider.client_id),
+            api_key_configured=bool(self.riot_provider.api_key),
             redirect_uri=self.riot_provider.redirect_uri,
             state=state,
         )
@@ -83,7 +84,7 @@ class RiotService:
             auth_payload={"code": code, "state": state},
         )
 
-        if not verification.is_valid:
+        if not verification.is_valid or not verification.is_owner:
             raise ValidationException(
                 verification.error_message or "Riot Sign-On authentication verification failed"
             )
@@ -184,10 +185,12 @@ class RiotService:
 
         # 1. Coordinate sync via RiotProvider
         sync_result = await self.riot_provider.sync(game_account=account, **kwargs)
-        if not sync_result.is_success or not sync_result.stats:
+        if not sync_result.is_success:
             raise ValidationException(
                 sync_result.error_message or "Failed to synchronize telemetry from Riot Games."
             )
+        if not sync_result.stats:
+            raise ValidationException("Riot has no competitive stats available for this account yet.")
 
         stat_dto = sync_result.stats[0]
         telemetry: dict[str, Any] = stat_dto.raw_stats or {}
@@ -197,7 +200,7 @@ class RiotService:
         summoner_name = telemetry.get("summoner_name", account.in_game_name)
         rank = telemetry.get("rank", format_valorant_tier(stat_dto.rank_tier))
         current_season = telemetry.get("current_season", stat_dto.season)
-        preferred_agent = telemetry.get("preferred_agent", "Jett")
+        preferred_agent = telemetry.get("preferred_agent", "Unknown")
         competitive_tier = int(telemetry.get("competitive_tier", stat_dto.rank_tier or 0))
         wins = int(telemetry.get("wins", stat_dto.wins))
         losses = int(telemetry.get("losses", stat_dto.losses))
@@ -213,7 +216,6 @@ class RiotService:
         # 4. Upsert PlayerStat competitive record
         stat_attributes = {
             "rank": rank,
-            "rank_tier": competitive_tier,
             "rank_rating": stat_dto.rank_rating or 0,
             "matches_played": stat_dto.matches_played,
             "wins": wins,
@@ -265,8 +267,8 @@ class RiotService:
             puuid=account.account_identifier,
             summoner_name=account.in_game_name,
             rank=telemetry.get("rank", format_valorant_tier(competitive_tier)),
-            current_season=telemetry.get("current_season", "Episode 8: Act 3"),
-            preferred_agent=telemetry.get("preferred_agent", "Jett"),
+            current_season=telemetry.get("current_season", "Unknown"),
+            preferred_agent=telemetry.get("preferred_agent", "Unknown"),
             competitive_tier=competitive_tier,
             wins=int(telemetry.get("wins", 0)),
             losses=int(telemetry.get("losses", 0)),

@@ -3,6 +3,7 @@ User SQLAlchemy 2.0 ORM model.
 Represents gamer accounts, authentication credentials, and account security states.
 """
 
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 import uuid
 
@@ -119,6 +120,15 @@ class User(Base, TimestampMixin):
     @property
     def survey_responses(self) -> list["SurveyAnswer"]:
         return self.survey_answers
+
+    @property
+    def is_temporarily_locked(self) -> bool:
+        """Too many wrong passwords block new logins for a while. `is_locked` is the lock set by an admin."""
+        until = (self.raw_metadata or {}).get("locked_until")
+        return bool(until) and datetime.fromisoformat(until) > datetime.now(timezone.utc)
+
+    def clear_temporary_lock(self) -> None:
+        self.raw_metadata = {k: v for k, v in (self.raw_metadata or {}).items() if k != "locked_until"}
 
     @property
     def gamer_tag(self) -> str | None:

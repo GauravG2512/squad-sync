@@ -49,7 +49,6 @@ from app.providers.dto import (
     ProviderStatsData,
     ProviderSyncResult,
 )
-from app.repositories.candidate_repository import CandidateRepository
 from app.repositories.dna_repository import DNARepository
 from app.repositories.player_stat_repository import PlayerStatRepository
 from app.repositories.profile_repository import ProfileRepository
@@ -571,26 +570,24 @@ def test_squad_recommendation_combinatorial_search():
 
 @pytest.mark.asyncio
 async def test_squad_recommendation_service_with_mock_candidates():
-    """Test SquadRecommendationService querying CandidateRepository and executing recommendation."""
+    """Test SquadRecommendationService finding candidates and executing recommendation."""
     mock_db = AsyncMock()
-    mock_cand_repo = AsyncMock(spec=CandidateRepository)
-    mock_user_repo = AsyncMock(spec=UserRepository)
+    matchmaking = AsyncMock()
 
     uid = uuid.uuid4()
     requester = MatchmakingCandidate(user_id=uid, username="ProRequester", primary_role="Duelist", mmr=1600)
-    mock_cand_repo.build_candidate_for_user.return_value = requester
+    matchmaking.build_candidate_profile.return_value = requester
 
     # Return 6 candidate players
     pool = [
         MatchmakingCandidate(user_id=uuid.uuid4(), username=f"Cand_{i}", primary_role="Support", mmr=1580)
         for i in range(6)
     ]
-    mock_cand_repo.get_candidate_pool.return_value = pool
+    matchmaking.find_candidates.return_value = pool
 
     service = SquadRecommendationService(
         db=mock_db,
-        candidate_repo=mock_cand_repo,
-        user_repo=mock_user_repo,
+        matchmaking=matchmaking,
     )
 
     result = await service.recommend_for_user(user_id=uid, game_name="Valorant")

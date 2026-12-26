@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from fastapi import HTTPException, status
 
+from app.core.websocket_manager import ws_manager
 from app.models.friendship import Friendship
 from app.models.report import ReportStatus, UserReport
 from app.models.survey_answer import SurveyAnswer
@@ -75,9 +76,14 @@ class AdminService:
             user.is_active = update.is_active
         if update.is_locked is not None:
             user.is_locked = update.is_locked
+            if not update.is_locked:
+                user.failed_login_attempts = 0
+                user.clear_temporary_lock()
 
         await self.db.commit()
         await self.db.refresh(user)
+        if not user.is_active or user.is_locked:
+            await ws_manager.close_user(user.id)
         return {
             "id": user.id,
             "username": user.username,

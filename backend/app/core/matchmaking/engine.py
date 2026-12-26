@@ -157,7 +157,7 @@ class MatchmakingEngine:
                 secondary_role=m.secondary_role,
                 rank=m.rank,
                 mmr=m.mmr,
-                win_rate=m.win_rate,
+                win_rate=m.win_rate if m.matches_played else None,
                 personality=m.personality,
             )
             for m in members
@@ -207,9 +207,9 @@ class SquadOptimizer:
         for c in pool:
             # Quick suitability score
             score = 0.0
-            if c.region.lower() == requester.region.lower():
+            if c.region and c.region.lower() == requester.region.lower():
                 score += 30.0
-            if game_name in c.preferred_games:
+            if game_name.lower() in (g.lower() for g in c.preferred_games):
                 score += 30.0
             if abs(c.mmr - requester.mmr) <= 400:
                 score += 25.0

@@ -5,21 +5,58 @@ Provides instant messaging (<1s latency per NF-1.4), presence tracking, and pers
 
 import logging
 import uuid
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect, status
-import jwt
+from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from sqlalchemy import select
 
 from app.core.database import AsyncSessionLocal
-from app.core.dependencies import CurrentUser, DatabaseSession
-from app.core.security import decode_token
+from app.core.dependencies import CurrentUser, DatabaseSession, get_current_active_user, get_current_user
 from app.core.websocket_manager import ws_manager
 from app.models.team import TeamMember
-from app.schemas.chat import ChatMessageResponse, MarkReadRequest
+from app.schemas.chat import ChatMessageCreate, ChatMessageResponse, MarkReadRequest
 from app.schemas.common import ApiResponse
 from app.services.chat_service import ChatService
+from app.services.user_service import UserService
 
 logger = logging.getLogger("squadsync.chat")
 router = APIRouter()
+
+
+async def _handle_event(websocket: WebSocket, user_id: uuid.UUID, data: dict) -> None:
+    """Processes one chat event from an authenticated user."""
+    msg_type = data.get("type", "direct_message")
+
+    if msg_type == "ping":
+        await websocket.send_json({"type": "pong"})
+
+    elif msg_type == "typing":
+        if data.get("recipient_id"):
+            await ws_manager.send_direct_message(
+                {"type": "user_typing", "sender_id": str(user_id)},
+                uuid.UUID(data["recipient_id"]),
+            )
+
+    elif msg_type in ("direct_message", "team_message"):
+        is_team = msg_type == "team_message"
+        msg = ChatMessageCreate.model_validate(data)
+        async with AsyncSessionLocal() as session:
+            # save_message enforces blocks (BR-2) and squad membership (BR-3)
+            saved_msg = await ChatService(session).save_message(
+                sender_id=user_id,
+                content=msg.content,
+                recipient_id=None if is_team else msg.recipient_id,
+                team_id=msg.team_id if is_team else None,
+            )
+            if is_team:
+                res = await session.execute(select(TeamMember.user_id).where(TeamMember.team_id == msg.team_id))
+                targets = res.scalars().all()
+            else:
+                targets = [msg.recipient_id, user_id]  # echo back to the sender's own sockets
+
+        event = {
+            "type": "new_team_message" if is_team else "new_direct_message",
+            "data": saved_msg.model_dump(mode="json"),
+        }
+        await ws_manager.broadcast_to_users(event, targets)
 
 
 @router.websocket("/ws")
@@ -33,87 +70,24 @@ async def websocket_chat_endpoint(
     """
     # 1. Authenticate JWT token
     try:
-        payload = decode_token(token)
-        user_id_str = payload.get("sub")
-        if not user_id_str:
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            return
-        user_id = uuid.UUID(user_id_str)
-    except (jwt.PyJWTError, ValueError):
+        async with AsyncSessionLocal() as session:
+            user = await get_current_active_user(await get_current_user(token, UserService(session)))
+    except HTTPException:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
+    user_id = user.id
 
     # 2. Register socket connection
     await ws_manager.connect(websocket, user_id)
 
     try:
         while True:
-            data = await websocket.receive_json()
-            msg_type = data.get("type", "direct_message")
-
-            if msg_type == "ping":
-                await websocket.send_json({"type": "pong"})
-                continue
-
-            async with AsyncSessionLocal() as session:
-                service = ChatService(session)
-
-                if msg_type == "direct_message":
-                    recipient_id_str = data.get("recipient_id")
-                    content = data.get("content", "")
-                    if recipient_id_str and content:
-                        recip_id = uuid.UUID(recipient_id_str)
-                        saved_msg = await service.save_message(
-                            sender_id=user_id,
-                            content=content,
-                            recipient_id=recip_id,
-                        )
-                        event = {
-                            "type": "new_direct_message",
-                            "data": saved_msg.model_dump(mode="json"),
-                        }
-                        # Deliver to recipient
-                        await ws_manager.send_direct_message(event, recip_id)
-                        # Echo back to sender's active sockets
-                        await ws_manager.send_direct_message(event, user_id)
-
-                elif msg_type == "team_message":
-                    team_id_str = data.get("team_id")
-                    content = data.get("content", "")
-                    if team_id_str and content:
-                        t_id = uuid.UUID(team_id_str)
-                        # Fetch all squad members and enforce membership check (BR-3)
-                        m_stmt = select(TeamMember.user_id).where(TeamMember.team_id == t_id)
-                        m_res = await session.execute(m_stmt)
-                        member_ids = m_res.scalars().all()
-
-                        if user_id not in member_ids:
-                            await websocket.send_json({
-                                "type": "error",
-                                "message": "Access restricted: you are not a member of this squad."
-                            })
-                            continue
-
-                        saved_msg = await service.save_message(
-                            sender_id=user_id,
-                            content=content,
-                            team_id=t_id,
-                        )
-                        event = {
-                            "type": "new_team_message",
-                            "data": saved_msg.model_dump(mode="json"),
-                        }
-                        await ws_manager.broadcast_to_users(event, member_ids)
-
-                elif msg_type == "typing":
-                    # Forward typing indicator to recipient or squad
-                    recip_str = data.get("recipient_id")
-                    if recip_str:
-                        recip_id = uuid.UUID(recip_str)
-                        await ws_manager.send_direct_message(
-                            {"type": "user_typing", "sender_id": str(user_id)},
-                            recip_id,
-                        )
+            try:
+                await _handle_event(websocket, user_id, await websocket.receive_json())
+            except HTTPException as e:
+                await websocket.send_json({"type": "error", "message": e.detail})
+            except ValueError:  # bad JSON, bad UUID, or content that is empty or too long
+                await websocket.send_json({"type": "error", "message": "Invalid message."})
 
     except WebSocketDisconnect:
         await ws_manager.disconnect(websocket, user_id)

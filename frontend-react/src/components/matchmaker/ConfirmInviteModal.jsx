@@ -1,35 +1,33 @@
 import React, { useState } from 'react';
 import { X, Users, Send, CheckCircle2, Trophy } from 'lucide-react';
 import { squadsApi } from '../../api/squadsApi';
-import { matchmakerApi } from '../../api/matchmakerApi';
 
 export default function ConfirmInviteModal({ isOpen, onClose, squad, selectedGame, synergyScore, onBroadcastComplete }) {
   const [broadcasting, setBroadcasting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   if (!isOpen) return null;
 
   const handleConfirm = async () => {
     setBroadcasting(true);
-    let createdSquad = null;
+    setErrorMsg('');
     try {
       const teamData = {
         name: `${selectedGame} Strike Force ${Math.floor(100 + Math.random() * 900)}`,
         game: selectedGame,
         description: `Formed via Matchmaker with ${squad.length} drafted players.`,
-        synergy_score: Number(synergyScore) || 88.0,
+        synergy_score: synergyScore ?? 0,
         member_ids: squad.map((p) => p.id),
-        member_roles: squad.reduce((acc, p) => ({ ...acc, [p.id]: p.role }), {}),
+        member_roles: Object.fromEntries(squad.map((p) => [p.id, p.role])),
       };
 
       const res = await squadsApi.createSquad(teamData);
-      createdSquad = res?.data || res;
-      await matchmakerApi.recommendSquad(squad.map((p) => p.id));
+      onClose();
+      onBroadcastComplete(squad.map((p) => p.name).join(', '), res.data);
     } catch (err) {
-      console.warn('Backend team sync or recommendation fallback:', err);
+      setErrorMsg(err.message || 'Failed to create the squad.');
     } finally {
       setBroadcasting(false);
-      onClose();
-      onBroadcastComplete(squad.map((p) => p.name).join(', '), createdSquad);
     }
   };
 
@@ -47,7 +45,7 @@ export default function ConfirmInviteModal({ isOpen, onClose, squad, selectedGam
             </span>
             <span className="matchBadge" style={{ background: 'rgba(139, 92, 246, 0.2)', color: 'var(--violet)', borderColor: 'var(--violet)' }}>
               <Trophy size={12} style={{ marginRight: '4px' }} />
-              Predicted Synergy: {synergyScore}%
+              Predicted Synergy: {synergyScore ?? '—'}%
             </span>
           </div>
 
@@ -55,7 +53,7 @@ export default function ConfirmInviteModal({ isOpen, onClose, squad, selectedGam
             Broadcast Squad Invitations
           </h2>
           <p style={{ color: 'var(--text2)', fontSize: '14px', margin: 0, lineHeight: 1.5 }}>
-            Send real-time match requests to the following {squad.length} drafted candidates:
+            Create the squad and invite the following {squad.length} drafted candidates. They join when they accept:
           </p>
         </div>
 
@@ -89,6 +87,10 @@ export default function ConfirmInviteModal({ isOpen, onClose, squad, selectedGam
             </div>
           ))}
         </div>
+
+        {errorMsg && (
+          <p role="alert" style={{ color: '#f87171', fontSize: '13px', margin: '0 0 16px 0' }}>{errorMsg}</p>
+        )}
 
         {/* BUTTONS */}
         <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end' }}>

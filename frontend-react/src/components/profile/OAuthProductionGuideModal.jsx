@@ -155,11 +155,23 @@ STEAM_RETURN_URL=http://localhost:8000/api/v1/games/steam/callback`;
             </a>
           </div>
 
+          <div style={{
+            background: 'rgba(244, 63, 94, 0.1)',
+            border: '1px solid rgba(244, 63, 94, 0.3)',
+            borderRadius: '10px',
+            padding: '12px 14px',
+            marginBottom: '14px',
+            fontSize: '12px',
+            color: '#fecdd3',
+            lineHeight: 1.5
+          }}>
+            <strong>Personal Development Key vs RSO:</strong> Riot Developer Portal grants a personal API key (<code>RGAPI-...</code>). Riot does <em>not</em> issue a Client ID or Secret for personal projects. Your personal API key in <code>backend/.env</code> lets you verify and link players directly by Riot ID (<code>GameName#Tagline</code>). Client ID & Secret are only needed if applying for enterprise Riot Sign-On.
+          </div>
+
           <ol style={{ color: '#cbd5e1', fontSize: '13px', lineHeight: 1.6, paddingLeft: '20px', margin: '0 0 14px 0' }}>
-            <li>Log into the <strong>Riot Developer Portal</strong> and create a new Application.</li>
-            <li>Request <strong>Riot Sign-On (RSO)</strong> product access for the scopes: <code>openid</code> and <code>cpid</code>.</li>
-            <li>Add your callback redirect URI: <code>http://localhost:8000/api/v1/games/riot/callback</code>.</li>
-            <li>Copy your <code>Client ID</code> and <code>Client Secret</code> into <code>backend/.env</code>:</li>
+            <li>Log into the <strong>Riot Developer Portal</strong> and grab your <strong>API Key</strong> (starts with <code>RGAPI-</code>).</li>
+            <li>Paste your <code>RIOT_API_KEY</code> into <code>backend/.env</code> (Client ID and Secret can remain blank for personal development).</li>
+            <li>Link your account in SquadSync using your Riot ID (e.g. <code>GameName#Tagline</code>).</li>
           </ol>
 
           <div style={{ position: 'relative' }}>

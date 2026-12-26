@@ -13,10 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.constants import TokenTypes, UNAUTHORIZED_ERROR_MSG
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import decode_token
+from app.core.security import decode_token, matches_password
 from app.models.user import User
 from app.providers.registry import GameProviderRegistry, provider_registry
-from app.repositories.candidate_repository import CandidateRepository
 from app.repositories.dna_repository import DNARepository
 from app.repositories.game_account_repository import GameAccountRepository
 from app.repositories.player_stat_repository import PlayerStatRepository
@@ -81,11 +80,6 @@ def get_game_account_repository(db: DatabaseSession) -> GameAccountRepository:
 def get_player_stat_repository(db: DatabaseSession) -> PlayerStatRepository:
     """Dependency provider for PlayerStatRepository."""
     return PlayerStatRepository(db)
-
-
-def get_candidate_repository(db: DatabaseSession) -> CandidateRepository:
-    """Dependency provider for CandidateRepository."""
-    return CandidateRepository(db)
 
 
 def get_game_provider_registry() -> GameProviderRegistry:
@@ -231,17 +225,9 @@ def get_ai_compatibility_service(
     )
 
 
-def get_squad_recommendation_service(
-    db: DatabaseSession,
-    candidate_repo: Annotated[CandidateRepository, Depends(get_candidate_repository)],
-    user_repo: Annotated[UserRepository, Depends(get_user_repository)],
-) -> SquadRecommendationService:
+def get_squad_recommendation_service(db: DatabaseSession) -> SquadRecommendationService:
     """Dependency provider for SquadRecommendationService."""
-    return SquadRecommendationService(
-        db=db,
-        candidate_repo=candidate_repo,
-        user_repo=user_repo,
-    )
+    return SquadRecommendationService(db)
 
 
 def get_explanation_service(
@@ -292,7 +278,6 @@ SurveyRepoDep = Annotated[SurveyRepository, Depends(get_survey_repository)]
 DNARepoDep = Annotated[DNARepository, Depends(get_dna_repository)]
 GameAccountRepoDep = Annotated[GameAccountRepository, Depends(get_game_account_repository)]
 PlayerStatRepoDep = Annotated[PlayerStatRepository, Depends(get_player_stat_repository)]
-CandidateRepoDep = Annotated[CandidateRepository, Depends(get_candidate_repository)]
 
 UserServiceDep = Annotated[UserService, Depends(get_user_service)]
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
@@ -355,7 +340,7 @@ async def get_current_user(
         raise credentials_exception
 
     user = await user_service.get_by_id(user_id)
-    if not user:
+    if not user or not matches_password(payload, user.password_hash):
         raise credentials_exception
 
     return user

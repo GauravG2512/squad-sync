@@ -73,7 +73,8 @@ async def test_user_service_failed_attempts_and_lockout():
 
     attempts = await user_service.record_failed_attempt(user, max_attempts=5)
     assert attempts == 5
-    assert user.is_locked is True
+    assert user.is_temporarily_locked is True
+    assert user.is_locked is False  # only an admin locks an account for good
 
     await user_service.reset_failed_attempts(user)
     assert user.failed_login_attempts == 0

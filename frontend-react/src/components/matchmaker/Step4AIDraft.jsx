@@ -1,15 +1,18 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { matchmakerApi } from '../../api/matchmakerApi';
+import { getAvatarSrc } from '../../api/client';
 import ConfirmInviteModal from './ConfirmInviteModal';
 import { Users, Bot, UserPlus, X, Sparkles, CheckCircle2, AlertCircle, Loader2, RefreshCw, Shield } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { triggerAppNotification } from '../../utils/audio';
 
 export default function Step4AIDraft({ selectedGame, onNavigateTab, onOpenChat }) {
+  const { user } = useAuth();
   const [bench, setBench] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [squad, setSquad] = useState([]);
-  const [synergyScore, setSynergyScore] = useState(0);
+  const [synergyScore, setSynergyScore] = useState(null);
   const [recommendation, setRecommendation] = useState('Draft verified players from the database to analyze live squad chemistry.');
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
   const [broadcastFeedback, setBroadcastFeedback] = useState(null);
@@ -20,31 +23,8 @@ export default function Step4AIDraft({ selectedGame, onNavigateTab, onOpenChat }
     setLoading(true);
     setError(null);
     try {
-      // 1. Try fetching direct candidate pool
       const res = await matchmakerApi.getCandidates(selectedGame || 'Valorant');
-      const candidates = res.data?.data || res.data || [];
-      if (Array.isArray(candidates) && candidates.length > 0) {
-        setBench(candidates);
-        setLoading(false);
-        return;
-      }
-
-      // 2. Fallback to recommendSquads if candidate pool empty
-      const recRes = await matchmakerApi.recommendSquads({ game_name: selectedGame, squad_size: 4 });
-      const recData = recRes?.data || recRes;
-      if (recData?.top_squads?.[0]?.members?.length > 0) {
-        const apiCandidates = recData.top_squads[0].members.map((m, idx) => ({
-          id: m.user_id || String(idx + 10),
-          name: m.username,
-          role: m.assigned_role || m.primary_role || 'Duelist',
-          desc: m.personality || 'Tactical Operator',
-          match: Math.min(99, Math.round((m.win_rate || 50) + 40)),
-          rank: m.rank || 'Diamond',
-        }));
-        setBench(apiCandidates);
-      } else {
-        setBench([]);
-      }
+      setBench(res.data || []);
     } catch (err) {
       console.warn('Failed to load database candidates:', err);
       setError('Could not connect to database candidates. Ensure backend is running.');
@@ -57,73 +37,35 @@ export default function Step4AIDraft({ selectedGame, onNavigateTab, onOpenChat }
     loadCandidates();
   }, [loadCandidates]);
 
-  // Calculate synergy whenever squad changes
+  // Score the real squad (you + drafted players) whenever it changes
   useEffect(() => {
-    async function evaluate() {
-      if (squad.length === 0) {
-        setSynergyScore(0);
-        setRecommendation('Draft players from the pool to analyze squad role synergy.');
-        return;
-      }
-
-      const rolesCount = {};
-      squad.forEach((p) => {
-        rolesCount[p.role] = (rolesCount[p.role] || 0) + 1;
-      });
-      const uniqueRoles = Object.keys(rolesCount).length;
-
-      let score = 0;
-      if (squad.length === 1) score = 35;
-      else if (squad.length === 2) score = uniqueRoles === 2 ? 68 : 52;
-      else if (squad.length === 3) score = uniqueRoles === 3 ? 86 : 72;
-      else if (squad.length >= 4) {
-        if (uniqueRoles >= 4) score = 98;
-        else if (uniqueRoles === 3) score = 89;
-        else score = 75;
-      }
-
-      // Try calling backend API for neural chemistry calculation
-      if (squad.length >= 2) {
-        try {
-          const res = await matchmakerApi.evaluateTeam({
-            roles: squad.map((s) => s.role),
-            user_ids: squad.map((s) => s.id),
-            player_ids: squad.map((s) => s.id),
-            game_name: selectedGame || 'Valorant',
-          });
-          const compData = res.data?.data || res.data;
-          if (compData?.compatibility_pct !== undefined) {
-            score = Math.round(compData.compatibility_pct);
-          } else if (compData?.synergy_score !== undefined) {
-            score = Math.round(compData.synergy_score);
-          }
-          if (compData?.reasons && compData.reasons.length > 0) {
-            setRecommendation(compData.reasons[0]);
-            setSynergyScore(score);
-            return;
-          }
-        } catch (err) {
-          // Heuristic fallback
-        }
-      }
-
-      setSynergyScore(score);
-
-      // Intelligent recommendation text
-      if (squad.length < 4) {
-        const needed = 4 - squad.length;
-        setRecommendation(`Draft ${needed} more player${needed > 1 ? 's' : ''} to optimize full team chemistry.`);
-      } else if (uniqueRoles >= 4) {
-        setRecommendation('Perfect Composition! Core tactical roles covered with balanced MMR variance and zero tilt risk.');
-      } else if (rolesCount['Duelist'] > 1) {
-        setRecommendation('High Duelist density detected. Consider swapping one Duelist for a Controller or Initiator for balanced utility.');
-      } else {
-        setRecommendation('Strong team foundation. Squad synergy is high and primed for competitive queue.');
-      }
+    if (squad.length === 0) {
+      setSynergyScore(null);
+      setRecommendation('Draft players from the pool to analyze squad role synergy.');
+      return;
     }
 
-    evaluate();
-  }, [squad, selectedGame]);
+    let stale = false;
+    matchmakerApi
+      .evaluateTeam({
+        user_ids: [user.id, ...squad.map((p) => p.id)],
+        game_name: selectedGame || 'Valorant',
+      })
+      .then((res) => {
+        if (stale) return;
+        const { compatibility_pct, reasons, warnings } = res.data;
+        setSynergyScore(Math.round(compatibility_pct));
+        setRecommendation(warnings[0] || reasons[0] || 'No specific advice for this squad.');
+      })
+      .catch((err) => {
+        if (stale) return;
+        setSynergyScore(null);
+        setRecommendation(`Could not calculate synergy: ${err.message}`);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [squad, selectedGame, user.id]);
 
   const handleAddPlayer = (candidate) => {
     if (squad.length >= 4) {
@@ -140,15 +82,15 @@ export default function Step4AIDraft({ selectedGame, onNavigateTab, onOpenChat }
   };
 
   const handleBroadcastComplete = (playerNames, squadObj) => {
-    setBroadcastFeedback(`Real-time invitations sent to ${playerNames}. Squad created and roster initialized.`);
+    setBroadcastFeedback(`Squad created. Invitations sent to ${playerNames}. They join when they accept.`);
     if (squadObj) {
       setCreatedSquad(squadObj);
     }
     triggerAppNotification({
       id: `squad-deploy-${Date.now()}`,
       type: 'squad_created',
-      title: 'Squad Deployed!',
-      message: `Invitations sent to ${playerNames}. Ready for competitive queue.`,
+      title: 'Squad Created',
+      message: `Invitations sent to ${playerNames}.`,
       time: 'Just now',
       read: false,
     });
@@ -198,8 +140,8 @@ export default function Step4AIDraft({ selectedGame, onNavigateTab, onOpenChat }
           ) : bench.length === 0 ? (
             <div style={{ padding: '36px 20px', textAlign: 'center', color: 'var(--text-muted)' }}>
               <Users size={32} style={{ margin: '0 auto 10px', opacity: 0.4 }} />
-              <p style={{ margin: '0 0 6px 0', color: 'var(--text2)', fontSize: '14px' }}>No other active players found in the database.</p>
-              <span style={{ fontSize: '12px' }}>Make sure seed accounts are created or other users have registered.</span>
+              <p style={{ margin: '0 0 6px 0', color: 'var(--text2)', fontSize: '14px' }}>No other {selectedGame} players found yet.</p>
+              <span style={{ fontSize: '12px' }}>Players appear here once they add this game to their profile or link an account.</span>
             </div>
           ) : (
             <div className="playerCardList">
@@ -211,7 +153,7 @@ export default function Step4AIDraft({ selectedGame, onNavigateTab, onOpenChat }
                     <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: 1, minWidth: 0 }}>
                       {candidate.avatar ? (
                         <img
-                          src={candidate.avatar}
+                          src={getAvatarSrc(candidate.avatar)}
                           alt={candidate.name}
                           style={{
                             width: '42px',
@@ -342,13 +284,13 @@ export default function Step4AIDraft({ selectedGame, onNavigateTab, onOpenChat }
           {/* SYNERGY METER */}
           <div className="synergyBox">
             <h2>Predicted Squad Synergy</h2>
-            <div className="bigScore">{synergyScore}%</div>
+            <div className="bigScore">{synergyScore === null ? '—' : `${synergyScore}%`}</div>
 
             <div className="progressLarge">
               <div
                 style={{
                   height: '100%',
-                  width: `${synergyScore}%`,
+                  width: `${synergyScore ?? 0}%`,
                   background: 'linear-gradient(90deg, var(--cyan), var(--violet))',
                   borderRadius: 'var(--radius-full)',
                   transition: 'width 0.8s ease',
@@ -407,7 +349,7 @@ export default function Step4AIDraft({ selectedGame, onNavigateTab, onOpenChat }
                   </div>
                   <div>
                     <h4 style={{ color: '#2ed573', margin: 0, fontSize: '15px', fontWeight: 700 }}>
-                      Squad Deployed Successfully!
+                      Squad Created
                     </h4>
                     <p style={{ color: 'var(--text2)', margin: '4px 0 0 0', fontSize: '13px' }}>
                       {broadcastFeedback}

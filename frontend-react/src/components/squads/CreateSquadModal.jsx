@@ -14,7 +14,6 @@ export default function CreateSquadModal({ isOpen, onClose, onSquadCreated }) {
   const [name, setName] = useState('');
   const [game, setGame] = useState('VALORANT');
   const [description, setDescription] = useState('');
-  const [synergy, setSynergy] = useState(88);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -34,7 +33,6 @@ export default function CreateSquadModal({ isOpen, onClose, onSquadCreated }) {
         name: name.trim(),
         game,
         description: description.trim() || undefined,
-        synergy_score: Number(synergy) || 85.0,
       };
 
       const res = await squadsApi.createSquad(payload);
@@ -42,8 +40,7 @@ export default function CreateSquadModal({ isOpen, onClose, onSquadCreated }) {
       if (onSquadCreated) onSquadCreated(createdTeam);
       onClose();
     } catch (err) {
-      const msg = err.response?.data?.detail || 'Failed to create squad.';
-      setErrorMsg(msg);
+      setErrorMsg(err.message || 'Failed to create squad.');
     } finally {
       setLoading(false);
     }
@@ -165,26 +162,6 @@ export default function CreateSquadModal({ isOpen, onClose, onSquadCreated }) {
                 outline: 'none',
                 resize: 'vertical'
               }}
-            />
-          </div>
-
-          <div style={{ marginBottom: '22px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
-              <label htmlFor="squadSynergy" style={{ fontSize: '11px', fontFamily: 'var(--font-geistmono)', color: 'var(--text2)' }}>
-                INITIAL TARGET SYNERGY
-              </label>
-              <span style={{ fontSize: '12px', fontFamily: 'var(--font-geistmono)', color: 'var(--cyan)', fontWeight: 600 }}>
-                {synergy}%
-              </span>
-            </div>
-            <input
-              id="squadSynergy"
-              type="range"
-              min="50"
-              max="99"
-              value={synergy}
-              onChange={(e) => setSynergy(e.target.value)}
-              style={{ width: '100%', accentColor: 'var(--cyan)' }}
             />
           </div>
 

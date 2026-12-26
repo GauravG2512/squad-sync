@@ -31,8 +31,8 @@ class RankedTeammate:
     primary_role: str
     secondary_role: str | None
     rank: str
-    mmr: int
-    win_rate: float
+    mmr: int | None
+    win_rate: float | None
     personality: str
     synergy_highlights: list[str]
 
@@ -120,7 +120,7 @@ class SquadRecommendationEngine:
         # 5. Formulate summary
         missing_text = "All essential roles filled." if not missing_roles else f"Missing tactical roles: {', '.join(missing_roles)}."
         summary = (
-            f"Assembled top 5-player squad for {current_user.username} with {best_squad.overall_score:.1f}% overall synergy. "
+            f"Assembled top {len(best_squad.members)}-player squad for {current_user.username} with {best_squad.overall_score:.1f}% overall synergy. "
             f"Role Balance: {best_squad.role_balance_score:.0f}%, Skill Parity: {best_squad.skill_balance_score:.0f}%, "
             f"Communication: {best_squad.communication_score:.0f}%, Leadership: {best_squad.leadership_score:.0f}%. "
             f"{missing_text}"
@@ -180,8 +180,8 @@ class SquadRecommendationEngine:
                     primary_role=cand.primary_role,
                     secondary_role=cand.secondary_role,
                     rank=cand.rank or "Unranked",
-                    mmr=cand.mmr,
-                    win_rate=cand.win_rate,
+                    mmr=cand.mmr if cand.rank else None,
+                    win_rate=cand.win_rate if cand.matches_played else None,
                     personality=cand.personality or "The Tactical Flexible Player",
                     synergy_highlights=reasons[:3],
                 )
@@ -238,7 +238,7 @@ class SquadRecommendationEngine:
             pair_scores = [self._evaluate_pair_compatibility(m1, m2)[0] for m1, m2 in pairs]
             compat_score = round(sum(pair_scores) / len(pair_scores), 1)
         else:
-            compat_score = 100.0
+            compat_score = 0.0  # nobody to compare with
 
         # 2. Role Balance & Missing Roles
         role_score, role_dist, missing_roles = self.role_evaluator.evaluate(members, self.config)

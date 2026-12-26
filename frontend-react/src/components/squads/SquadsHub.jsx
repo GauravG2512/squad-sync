@@ -32,6 +32,9 @@ export default function SquadsHub({ onOpenSquadChat }) {
 
   useEffect(() => {
     fetchSquads();
+    // e.g. an invitation accepted from the notification bell
+    window.addEventListener('squadsync_notification', fetchSquads);
+    return () => window.removeEventListener('squadsync_notification', fetchSquads);
   }, [user]);
 
   const handleRefresh = () => {

@@ -45,8 +45,8 @@ def _format_recommendation_response(result) -> SquadRecommendationResponse:
             primary_role=m.primary_role,
             secondary_role=m.secondary_role,
             rank=m.rank or "Unranked",
-            mmr=m.mmr,
-            win_rate=m.win_rate,
+            mmr=m.mmr if m.rank else None,
+            win_rate=m.win_rate if m.matches_played else None,
         )
         for m in best_squad.members
     ]

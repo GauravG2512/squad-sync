@@ -21,15 +21,58 @@ apiClient.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
+export const saveTokens = ({ access_token, refresh_token }) => {
+  localStorage.setItem('squadsync_token', access_token);
+  if (refresh_token) localStorage.setItem('squadsync_refresh_token', refresh_token);
+};
+
+export const clearSession = () => {
+  ['squadsync_token', 'squadsync_refresh_token', 'squadsync_user'].forEach((key) => localStorage.removeItem(key));
+};
+
+// Renews an expired login. Requests that fail at the same time share one renewal.
+let renewal = null;
+const renewLogin = () => {
+  renewal ??= (async () => {
+    const refreshToken = localStorage.getItem('squadsync_refresh_token');
+    // The user may log out or log in again while this runs: never overwrite that
+    const unchanged = () => localStorage.getItem('squadsync_refresh_token') === refreshToken;
+    try {
+      if (!refreshToken) return false;
+      const res = await axios.post(`${API_BASE_URL}/auth/refresh`, { refresh_token: refreshToken });
+      if (unchanged()) saveTokens(res.data.data);
+      return !!localStorage.getItem('squadsync_token');
+    } catch (err) {
+      // Only a refusal ends the login; a network or server problem does not
+      if (![401, 403, 422].includes(err.response?.status)) throw err;
+      if (!unchanged()) return !!localStorage.getItem('squadsync_token');
+      return false;
+    }
+  })().finally(() => {
+    renewal = null;
+  });
+  return renewal;
+};
+
 // Response interceptor to handle ApiResponse envelopes and errors
 apiClient.interceptors.response.use(
   (response) => {
     // If standard backend envelope { success: true, data: ..., message: ... }
     return response.data;
   },
-  (error) => {
-    if (error.response?.status === 401) {
-      console.warn('Session expired or unauthorized.');
+  async (error) => {
+    const { config } = error;
+    const isLoginCall = /^\/auth\/(?!me)/.test(config?.url || '');
+    if (error.response?.status === 401 && !isLoginCall && !config.retried && localStorage.getItem('squadsync_token')) {
+      let renewed;
+      try {
+        renewed = await renewLogin();
+      } catch {
+        return Promise.reject(new Error('Could not reach the server. Please try again.'));
+      }
+      if (renewed) return apiClient({ ...config, retried: true });
+      clearSession();
+      window.dispatchEvent(new Event('squadsync:session-expired'));
     }
     const data = error.response?.data;
     let message = 'An unexpected network error occurred.';
@@ -48,7 +91,7 @@ apiClient.interceptors.response.use(
       message = error.message;
     }
 
-    return Promise.reject(new Error(message));
+    return Promise.reject(Object.assign(new Error(message), { status: error.response?.status }));
   }
 );
 

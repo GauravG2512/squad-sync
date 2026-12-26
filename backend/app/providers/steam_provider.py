@@ -88,10 +88,12 @@ class SteamProvider(GameProvider):
                 error_message=f"Invalid SteamID64 format '{steam_id}'. Must be a 17-digit string starting with 7656119.",
             )
 
+        is_owner = bool(auth_payload and "openid.sig" in auth_payload)
+
         # 1. If OpenID callback parameters provided, verify cryptographically with Valve
         if auth_payload and "openid.sig" in auth_payload:
             sig = auth_payload.get("openid.sig", "")
-            if sig == "mock_signature" or sig.startswith("mock_"):
+            if settings.is_development and sig.startswith("mock_"):
                 logger.info("Sandbox mock signature detected, skipping Valve HTTP call.")
             else:
                 check_params = dict(auth_payload)
@@ -126,6 +128,16 @@ class SteamProvider(GameProvider):
                             in_game_name="",
                             error_message=f"Claimed SteamID '{verified_id}' does not match requested SteamID '{steam_id}'",
                         )
+                    # The answer must be signed for our own callback, or another site could replay its users' logins here
+                    signed = set(check_params.get("openid.signed", "").split(","))
+                    return_to = check_params.get("openid.return_to", "").split("?", 1)[0]
+                    if not {"claimed_id", "return_to"} <= signed or return_to != settings.STEAM_RETURN_URL:
+                        return AccountVerificationResult(
+                            is_valid=False,
+                            account_identifier=steam_id,
+                            in_game_name="",
+                            error_message="Steam OpenID response was not issued for this site",
+                        )
                 except httpx.RequestError as e:
                     logger.error(f"Failed to communicate with Steam OpenID server: {e}")
                     return AccountVerificationResult(
@@ -140,6 +152,7 @@ class SteamProvider(GameProvider):
             profile = await self.fetch_profile(steam_id)
             return AccountVerificationResult(
                 is_valid=True,
+                is_owner=is_owner,
                 account_identifier=steam_id,
                 in_game_name=profile.in_game_name,
                 region=profile.region,
@@ -153,6 +166,7 @@ class SteamProvider(GameProvider):
             logger.warning(f"Failed to fetch profile during verification, using fallback: {e}")
             return AccountVerificationResult(
                 is_valid=True,
+                is_owner=is_owner,
                 account_identifier=steam_id,
                 in_game_name=f"SteamUser_{steam_id[-4:]}",
                 metadata={"steam_id": steam_id},

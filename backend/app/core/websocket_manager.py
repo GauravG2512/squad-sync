@@ -41,6 +41,17 @@ class WebSocketManager:
                     del self._active_connections[user_id]
                     logger.info("User %s has disconnected all WebSocket sessions (OFFLINE)", user_id)
 
+    async def close_user(self, user_id: uuid.UUID) -> None:
+        """Closes every open socket of a user, e.g. after an admin suspends them."""
+        async with self._lock:
+            sockets = list(self._active_connections.get(user_id, []))
+        for ws in sockets:
+            try:
+                await ws.close(code=1008)
+            except Exception as e:
+                logger.warning("Failed closing socket of user %s: %s", user_id, e)
+            await self.disconnect(ws, user_id)
+
     def is_user_online(self, user_id: uuid.UUID) -> bool:
         """Checks if a gamer currently has at least one active socket open."""
         return user_id in self._active_connections and len(self._active_connections[user_id]) > 0

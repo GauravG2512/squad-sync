@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { authApi } from '../api/authApi';
+import { saveTokens, clearSession } from '../api/client';
 import { playMissionPassedSound } from '../utils/audio';
 
 const AuthContext = createContext(null);
@@ -36,17 +37,24 @@ export function AuthProvider({ children }) {
           localStorage.setItem('squadsync_user', JSON.stringify(res.data));
         }
       } catch (err) {
-        console.warn('Session expired or invalid, logging out.');
-        localStorage.removeItem('squadsync_token');
-        localStorage.removeItem('squadsync_user');
-        setToken(null);
-        setUser(null);
+        // An ended login is handled by the session-expired event; a network problem keeps the user logged in
+        console.warn('Could not load the user:', err);
+        if (err.status === 403) {
+          clearSession(); // suspended account
+          handleExpired();
+        }
       } finally {
         setLoading(false);
       }
     }
 
+    const handleExpired = () => {
+      setToken(null);
+      setUser(null);
+    };
+    window.addEventListener('squadsync:session-expired', handleExpired);
     loadUser();
+    return () => window.removeEventListener('squadsync:session-expired', handleExpired);
   }, []);
 
   const openLoginModal = () => {
@@ -79,7 +87,7 @@ export function AuthProvider({ children }) {
       throw new Error('Authentication token missing from response.');
     }
 
-    localStorage.setItem('squadsync_token', accessToken);
+    saveTokens(res.data || res);
     setToken(accessToken);
 
     // Fetch full profile details
@@ -122,8 +130,7 @@ export function AuthProvider({ children }) {
     } catch (e) {
       // Ignore network errors on logout
     } finally {
-      localStorage.removeItem('squadsync_token');
-      localStorage.removeItem('squadsync_user');
+      clearSession();
       setToken(null);
       setUser(null);
     }

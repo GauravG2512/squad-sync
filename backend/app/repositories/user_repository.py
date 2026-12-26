@@ -5,12 +5,13 @@ Conforms to SQLAlchemy 2.0 and the Repository Pattern (SOLID - SRP & DIP).
 """
 
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import uuid
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.constants import LOCKOUT_MINUTES
 from app.models.user import User
 from app.repositories.base import BaseRepository
 
@@ -61,14 +62,16 @@ class UserRepository(BaseRepository[User]):
 
     async def record_failed_attempt(self, user: User, max_attempts: int = 5) -> int:
         """
-        Increments failed login counter. If threshold is reached, locks account.
+        Increments failed login counter. If threshold is reached, blocks login for LOCKOUT_MINUTES.
         Returns the updated attempt count.
         """
-        user.failed_login_attempts += 1
-        if user.failed_login_attempts >= max_attempts:
-            user.is_locked = True
+        attempts = user.failed_login_attempts + 1
+        if attempts >= max_attempts:
+            until = datetime.now(timezone.utc) + timedelta(minutes=LOCKOUT_MINUTES)
+            user.raw_metadata = {**(user.raw_metadata or {}), "locked_until": until.isoformat()}
+        user.failed_login_attempts = attempts % max_attempts
         await self.update(user)
-        return user.failed_login_attempts
+        return attempts
 
     async def reset_failed_attempts(self, user: User) -> None:
         """Resets failed login counter to zero after successful authentication."""

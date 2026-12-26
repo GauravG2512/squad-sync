@@ -10,15 +10,18 @@ import jwt
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.constants import TokenTypes
+from app.constants import LOCKOUT_MINUTES, TokenTypes
 from app.core.security import (
     create_access_token,
     create_password_reset_token,
     create_refresh_token,
     decode_token,
     get_password_hash,
+    matches_password,
+    password_claim,
     verify_password,
 )
+from app.core.websocket_manager import ws_manager
 from app.models.user import User
 from app.schemas.auth import (
     ForgotPasswordRequest,
@@ -95,7 +98,12 @@ class AuthService(BaseService[Any]):
         if user.is_locked:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Account is locked due to multiple failed login attempts. Please contact support.",
+                detail="Account is locked. Please contact support.",
+            )
+        if user.is_temporarily_locked:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Account is locked after 5 failed login attempts. Try again in {LOCKOUT_MINUTES} minutes or reset your password.",
             )
 
         # Check if account is active
@@ -116,7 +124,7 @@ class AuthService(BaseService[Any]):
             if attempts >= 5:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Account has been locked due to 5 consecutive failed login attempts.",
+                    detail=f"Account is locked after 5 failed login attempts. Try again in {LOCKOUT_MINUTES} minutes or reset your password.",
                 )
             remaining = 5 - attempts
             raise HTTPException(
@@ -129,7 +137,7 @@ class AuthService(BaseService[Any]):
         await self.user_service.reset_failed_attempts(user)
 
         # Issue JWT access & refresh tokens
-        return self._generate_token_response(user.id)
+        return self._generate_token_response(user)
 
     async def refresh_tokens(self, refresh_token: str) -> TokenResponse:
         """
@@ -195,12 +203,20 @@ class AuthService(BaseService[Any]):
                 detail="User account is inactive.",
             )
 
-        return self._generate_token_response(user.id)
+        if not matches_password(payload, user.password_hash):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Your password has changed. Please log in again.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
 
-    def _generate_token_response(self, user_id: uuid.UUID) -> TokenResponse:
-        """Helper to create access and refresh tokens for a user ID."""
-        access_token = create_access_token(subject=str(user_id))
-        refresh_token = create_refresh_token(subject=str(user_id))
+        return self._generate_token_response(user)
+
+    def _generate_token_response(self, user: User) -> TokenResponse:
+        """Helper to create access and refresh tokens for a user."""
+        claims = password_claim(user.password_hash)
+        access_token = create_access_token(subject=str(user.id), extra_claims=claims)
+        refresh_token = create_refresh_token(subject=str(user.id), extra_claims=claims)
 
         return TokenResponse(
             access_token=access_token,
@@ -219,7 +235,9 @@ class AuthService(BaseService[Any]):
         reset_token = None
 
         if user and user.is_active:
-            reset_token = create_password_reset_token(subject=str(user.id))
+            reset_token = create_password_reset_token(
+                subject=str(user.id), extra_claims=password_claim(user.password_hash)
+            )
             # In production, dispatch email with reset link: https://app.squadsync.gg/reset-password?token=...
             # In development/testing, optionally expose reset_token for verification
 
@@ -274,12 +292,21 @@ class AuthService(BaseService[Any]):
                 detail="User account associated with this token was not found.",
             )
 
+        if not matches_password(payload, user.password_hash):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This password reset link has already been used. Please request a new one.",
+            )
+
         # Secure new password with bcrypt
         user.password_hash = get_password_hash(request.new_password)
+        if user.failed_login_attempts >= 5:
+            user.is_locked = False  # lock from wrong passwords, set before these locks became temporary
         user.failed_login_attempts = 0
-        user.is_locked = False
+        user.clear_temporary_lock()
         await self.db.commit()
         await self.db.refresh(user)
+        await ws_manager.close_user(user.id)  # open chats belong to logins that are no longer valid
 
         return ResetPasswordResponse(
             message="Password has been reset successfully. You may now log in with your new password.",

@@ -85,7 +85,7 @@ class SquadMember(BaseModel):
     secondary_role: str | None = None
     rank: str | None = None
     mmr: int = 1500
-    win_rate: float = 50.0
+    win_rate: float | None = None
     personality: str
 
 
@@ -122,12 +122,8 @@ class SquadRecommendationResponse(BaseModel):
 
 
 class TeamEvaluationRequest(BaseModel):
-    """Payload for evaluating an existing group of players or drafted roles."""
-    model_config = ConfigDict(extra="ignore")
-
-    user_ids: list[uuid.UUID] | None = Field(default=None, description="Member UUIDs")
-    player_ids: list[Any] | None = Field(default=None, description="Drafted player IDs (string or UUID)")
-    roles: list[str] | None = Field(default=None, description="Drafted tactical roles")
+    """Payload for evaluating an existing group of players."""
+    user_ids: list[uuid.UUID] = Field(..., min_length=2, max_length=5, description="Member UUIDs")
     game_name: str = Field(default="Valorant", description="Target competitive game title")
 
 

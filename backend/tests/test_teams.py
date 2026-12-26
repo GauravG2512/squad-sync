@@ -8,7 +8,10 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import get_password_hash
+from app.models.friendship import Friendship
 from app.models.user import User
+from app.schemas.team import TeamCreate
+from app.services.team_service import TeamService
 
 
 @pytest.mark.asyncio
@@ -94,9 +97,23 @@ async def test_team_invite_and_remove(authenticated_client: AsyncClient, db_sess
         json={"user_id": str(recruit.id), "role": "Recon"}
     )
     assert inv_res.status_code == 200
-    roster = inv_res.json()["data"]["members"]
-    assert len(roster) == 2
-    assert any(m["user_id"] == str(recruit.id) and m["role"] == "Recon" for m in roster)
+    data = inv_res.json()["data"]
+    assert len(data["members"]) == 1  # not a member before accepting
+    assert [i["username"] for i in data["pending_invites"]] == ["recruit_player"]
+
+    # The leader cannot accept for the player; the player can
+    service = TeamService(db_session)
+    invite = (await service.get_my_invites(recruit.id))[0]
+    stolen = await authenticated_client.put(f"/api/v1/teams/invites/{invite.id}", json={"action": "ACCEPT"})
+    assert stolen.status_code == 404
+    assert await service.respond_to_invite(invite.id, recruit.id, "ACCEPT")
+    roster = (await authenticated_client.get(f"/api/v1/teams/{team_id}")).json()["data"]
+    assert any(m["user_id"] == str(recruit.id) and m["role"] == "Recon" for m in roster["members"])
+    assert roster["pending_invites"] == []
+
+    # The leader cannot leave their own squad
+    leave_res = await authenticated_client.delete(f"/api/v1/teams/{team_id}/members/{mock_user.id}")
+    assert leave_res.status_code == 400
 
     # 4. Remove member
     del_res = await authenticated_client.delete(f"/api/v1/teams/{team_id}/members/{recruit.id}")
@@ -145,3 +162,63 @@ async def test_team_disband_unauthorized(authenticated_client: AsyncClient, db_s
     res = await authenticated_client.delete(f"/api/v1/teams/{team.id}")
     assert res.status_code == 403
     assert "leader" in res.json().get("detail", res.json().get("message", "")).lower()
+
+
+@pytest.mark.asyncio
+async def test_squad_size_block_and_answer_rules(authenticated_client: AsyncClient, db_session: AsyncSession, mock_user: User):
+    """At most 5 players, blocked players cannot be invited, and invitations can be read and declined."""
+    players = [
+        User(id=uuid.uuid4(), username=f"size_{i}", email=f"size_{i}@squadsync.gg", password_hash="x", is_active=True)
+        for i in range(6)
+    ]
+    leader, blocker = players[0], players[5]
+    db_session.add_all(players)
+    await db_session.flush()
+    db_session.add(Friendship(requester_id=blocker.id, addressee_id=mock_user.id, status="BLOCKED"))
+    await db_session.commit()
+    ids = [str(p.id) for p in players]
+
+    async def create(member_ids):
+        return await authenticated_client.post("/api/v1/teams", json={"name": "Five", "game": "CS2", "member_ids": member_ids})
+
+    assert (await create(ids[:5])).status_code == 400
+    assert (await create([ids[5]])).status_code == 403
+    assert (await create([str(uuid.uuid4())])).status_code == 404
+
+    team_id = uuid.UUID((await create(ids[:4])).json()["data"]["id"])
+    service = TeamService(db_session)
+    for p in players[:4]:
+        await service.respond_to_invite((await service.get_my_invites(p.id))[0].id, p.id, "ACCEPT")
+    full = await authenticated_client.post(f"/api/v1/teams/{team_id}/invite", json={"user_id": ids[4]})
+    assert full.status_code == 400
+
+    # Someone else invites mock_user and is then blocked: joining is refused, declining still works
+    await service.create_team(leader, TeamCreate(name="Other", game="CS2", member_ids=[mock_user.id]))
+    db_session.add(Friendship(requester_id=leader.id, addressee_id=mock_user.id, status="BLOCKED"))
+    await db_session.commit()
+    invites = (await authenticated_client.get("/api/v1/teams/invites")).json()["data"]
+    assert [i["team_name"] for i in invites] == ["Other"]
+    url = f"/api/v1/teams/invites/{invites[0]['id']}"
+    assert (await authenticated_client.put(url, json={"action": "ACCEPT"})).status_code == 403
+    res = await authenticated_client.put(url, json={"action": "REJECT"})
+    assert res.json()["data"] is False
+    assert (await authenticated_client.get("/api/v1/teams/invites")).json()["data"] == []
+
+
+@pytest.mark.asyncio
+async def test_only_the_leader_can_cancel_an_invitation(authenticated_client: AsyncClient, db_session: AsyncSession, mock_user: User):
+    other = User(id=uuid.uuid4(), username="cancel_me", email="cancel_me@squadsync.gg", password_hash="x", is_active=True)
+    db_session.add(other)
+    await db_session.commit()
+    service = TeamService(db_session)
+
+    payload = {"name": "Mine", "game": "CS2", "member_ids": [str(other.id)]}
+    mine = (await authenticated_client.post("/api/v1/teams", json=payload)).json()["data"]
+    url = f"/api/v1/teams/invites/{mine['pending_invites'][0]['id']}"
+    assert (await authenticated_client.delete(url)).status_code == 200
+    assert await service.get_my_invites(other.id) == []
+    assert (await authenticated_client.delete(url)).status_code == 404
+
+    theirs = await service.create_team(other, TeamCreate(name="Theirs", game="CS2", member_ids=[mock_user.id]))
+    url = f"/api/v1/teams/invites/{theirs.pending_invites[0].id}"
+    assert (await authenticated_client.delete(url)).status_code == 404

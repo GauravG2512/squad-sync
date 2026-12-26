@@ -39,7 +39,7 @@ class FriendGamerItem(BaseModel):
     avatar_url: str | None = None
     primary_role: str | None = None
     rank_tier: str | None = None
-    is_online: bool = True
+    is_online: bool = False
     direction: str = "incoming"  # incoming, outgoing, friend
 
 

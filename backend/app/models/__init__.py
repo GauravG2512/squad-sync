@@ -8,7 +8,7 @@ Exports all core models for centralized access and Alembic autogenerate discover
 5. SurveyAnswer (survey_answers)
 6. GamerDNA (gamer_dna)
 7. Friendship (friendships)
-8. Team & TeamMember (teams, team_members)
+8. Team, TeamMember & TeamInvite (teams, team_members, team_invites)
 9. ChatMessage (chat_messages)
 10. NewsArticle (news_articles)
 11. UserReport (user_reports)
@@ -24,7 +24,7 @@ from app.models.news import NewsArticle
 from app.models.player_stat import PlayerStat
 from app.models.report import ReportStatus, UserReport
 from app.models.survey_answer import SurveyAnswer, SurveyResponse
-from app.models.team import Team, TeamMember
+from app.models.team import Team, TeamInvite, TeamMember
 from app.models.user import User
 
 __all__ = [
@@ -42,6 +42,7 @@ __all__ = [
     "FriendshipStatus",
     "Team",
     "TeamMember",
+    "TeamInvite",
     "ChatMessage",
     "NewsArticle",
     "UserReport",

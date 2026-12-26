@@ -4,7 +4,6 @@ Exports standard SQLAlchemy 2.0 repositories adhering to the Repository Pattern.
 """
 
 from app.repositories.base import BaseRepository
-from app.repositories.candidate_repository import CandidateRepository
 from app.repositories.dna_repository import DNARepository
 from app.repositories.game_account_repository import GameAccountRepository
 from app.repositories.player_stat_repository import PlayerStatRepository
@@ -20,5 +19,4 @@ __all__ = [
     "PlayerStatRepository",
     "SurveyRepository",
     "DNARepository",
-    "CandidateRepository",
 ]

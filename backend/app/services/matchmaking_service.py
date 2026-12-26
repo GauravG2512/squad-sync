@@ -3,14 +3,15 @@ Matchmaking Service orchestrating candidate ingestion, compatibility scoring,
 team balance analysis, missing role detection, and squad recommendations.
 """
 
-from typing import Any, Sequence
+from typing import Sequence
 import uuid
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import String, cast, exists, func, or_, select
 
 from app.core.matchmaking.engine import MatchmakingEngine, SquadOptimizer
 from app.core.matchmaking.rank_scaler import normalize_rank_to_mmr
+from app.models.friendship import Friendship, FriendshipStatus
 from app.models.game_account import GameAccount
 from app.models.gamer_dna import GamerDNA
 from app.models.gamer_profile import GamerProfile
@@ -36,23 +37,17 @@ class MatchmakingService(BaseService[User]):
         self.engine = MatchmakingEngine()
         self.optimizer = SquadOptimizer(self.engine)
 
-    async def build_candidate_profile(self, user_id: uuid.UUID) -> MatchmakingCandidate:
+    async def build_candidate_profile(
+        self, user_id: uuid.UUID, game_name: str = "Valorant"
+    ) -> MatchmakingCandidate:
         """
-        Gathers user identity, official stats, survey dimensions, Gamer DNA archetypes,
-        and regional profile preferences into a normalized MatchmakingCandidate feature vector.
+        Gathers user identity, stats for this game, Gamer DNA and profile preferences
+        into a MatchmakingCandidate. Missing data stays empty instead of being made up.
         """
         # 1. Fetch User
-        stmt_user = select(User).where(User.id == user_id)
-        user_res = await self.db.execute(stmt_user)
-        user = user_res.scalar_one_or_none()
+        user = await self.db.scalar(select(User).where(User.id == user_id, User.is_active.is_(True)))
         if not user:
-            user = User(
-                id=user_id,
-                username=f"player_{str(user_id)[:8]}",
-                email=f"player_{str(user_id)[:8]}@squadsync.gg",
-                password_hash="mock_hash",
-                is_active=True,
-            )
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Player not found.")
 
         # 2. Fetch GamerProfile (if any)
         stmt_profile = select(GamerProfile).where(GamerProfile.user_id == user_id)
@@ -64,10 +59,11 @@ class MatchmakingService(BaseService[User]):
         dna_res = await self.db.execute(stmt_dna)
         dna = dna_res.scalar_one_or_none()
 
-        # 4. Fetch Primary GameAccount & PlayerStats (if any)
+        # 4. Fetch stats for the requested game (if any)
         stmt_stat = (
             select(PlayerStat)
-            .where(PlayerStat.user_id == user_id)
+            .join(GameAccount, PlayerStat.game_account_id == GameAccount.id)
+            .where(PlayerStat.user_id == user_id, func.lower(GameAccount.game_name) == game_name.lower())
             .order_by(PlayerStat.matches_played.desc())
         )
         stat_res = await self.db.execute(stmt_stat)
@@ -83,17 +79,19 @@ class MatchmakingService(BaseService[User]):
             avatar_url = profile.avatar_url
 
         # Stats mapping
-        rank = "Gold 1"
-        if stat and hasattr(stat, "current_rank") and isinstance(stat.current_rank, str):
-            rank = stat.current_rank
-        elif profile and hasattr(profile, "rank") and isinstance(profile.rank, str):
-            rank = profile.rank
+        rank = stat.current_rank if stat else None
+        if not rank and profile:
+            # The typed rank names no game, so it counts only if the player has this single game
+            games = [profile.favorite_game] if profile.favorite_game else (profile.preferred_games or [])
+            if [g.lower() for g in games] == [game_name.lower()]:
+                rank = profile.rank
+        if rank and rank.lower() == "unranked":
+            rank = None
 
-        rank_rating = int(stat.rank_rating) if (stat and hasattr(stat, "rank_rating") and isinstance(stat.rank_rating, (int, float))) else 50
-        mmr = normalize_rank_to_mmr(rank, rank_rating)
-        win_rate = float(stat.win_rate) if (stat and hasattr(stat, "win_rate") and isinstance(stat.win_rate, (int, float))) else 50.0
-        matches_played = int(stat.matches_played) if (stat and hasattr(stat, "matches_played") and isinstance(stat.matches_played, int)) else 10
-        kd_ratio = float(stat.kd_ratio) if (stat and hasattr(stat, "kd_ratio") and isinstance(stat.kd_ratio, (int, float))) else 1.0
+        mmr = normalize_rank_to_mmr(rank, stat.rank_rating if stat else 0)
+        win_rate = stat.win_rate if stat else 50.0
+        matches_played = stat.matches_played if stat else 0
+        kd_ratio = stat.kd_ratio if stat else 1.0
 
         # DNA mapping
         leadership = int(dna.leadership) if (dna and hasattr(dna, "leadership") and isinstance(dna.leadership, int)) else 50
@@ -104,9 +102,9 @@ class MatchmakingService(BaseService[User]):
         raw_conf = getattr(dna, "confidence", None) if dna else None
         confidence = int(raw_conf) if isinstance(raw_conf, int) else 50
 
-        primary_role = dna.primary_role if (dna and hasattr(dna, "primary_role") and isinstance(dna.primary_role, str)) else "Support"
+        primary_role = dna.primary_role if (dna and hasattr(dna, "primary_role") and isinstance(dna.primary_role, str)) else "Flex"
         secondary_role = dna.secondary_role if (dna and hasattr(dna, "secondary_role") and isinstance(dna.secondary_role, str)) else None
-        personality = dna.personality if (dna and hasattr(dna, "personality") and isinstance(dna.personality, str)) else "The Adaptive Competitor"
+        personality = dna.personality if (dna and hasattr(dna, "personality") and isinstance(dna.personality, str)) else "No Gamer DNA yet"
         role_affinities = (
             dna.raw_evaluation.get("role_affinities", {})
             if (dna and hasattr(dna, "raw_evaluation") and isinstance(dna.raw_evaluation, dict))
@@ -114,7 +112,7 @@ class MatchmakingService(BaseService[User]):
         )
 
         # Profile / Regional / Schedule mapping
-        region = profile.region if (profile and hasattr(profile, "region") and isinstance(profile.region, str)) else "NA-East"
+        region = profile.region if (profile and hasattr(profile, "region") and isinstance(profile.region, str)) else ""
         languages = [profile.language] if (profile and hasattr(profile, "language") and isinstance(profile.language, str)) else ["en"]
         schedule_str = None
         if profile and hasattr(profile, "availability") and isinstance(profile.availability, str):
@@ -122,11 +120,11 @@ class MatchmakingService(BaseService[User]):
         elif profile and hasattr(profile, "gaming_schedule") and isinstance(profile.gaming_schedule, str):
             schedule_str = profile.gaming_schedule
 
-        schedule_tags = [s.strip().lower() for s in schedule_str.split(",") if s.strip()] if schedule_str else ["evenings"]
+        schedule_tags = [s.strip().lower() for s in schedule_str.split(",") if s.strip()] if schedule_str else []
         preferred_games = (
             profile.preferred_games
             if (profile and hasattr(profile, "preferred_games") and isinstance(profile.preferred_games, list))
-            else ["Valorant"]
+            else []
         )
         preferred_roles = (
             profile.preferred_roles
@@ -165,6 +163,7 @@ class MatchmakingService(BaseService[User]):
         self,
         user_a_id: uuid.UUID,
         user_b_id: uuid.UUID,
+        game_name: str = "Valorant",
     ) -> CompatibilityResponse:
         """Evaluates pairwise compatibility between two specific players."""
         if user_a_id == user_b_id:
@@ -173,93 +172,56 @@ class MatchmakingService(BaseService[User]):
                 detail="Cannot evaluate compatibility between a player and themselves.",
             )
 
-        candidate_a = await self.build_candidate_profile(user_a_id)
-        candidate_b = await self.build_candidate_profile(user_b_id)
+        candidate_a = await self.build_candidate_profile(user_a_id, game_name)
+        candidate_b = await self.build_candidate_profile(user_b_id, game_name)
 
         return self.engine.evaluate_pair(candidate_a, candidate_b)
 
     async def evaluate_team(
         self,
-        user_ids: Sequence[uuid.UUID] | None = None,
-        roles: Sequence[str] | None = None,
-        player_ids: Sequence[Any] | None = None,
+        user_ids: Sequence[uuid.UUID],
         game_name: str = "Valorant",
     ) -> SquadComposition:
         """
-        Evaluates a specified group of players or drafted roles: computes overall balance %,
-        detects missing roles, checks skill spread, and generates reasons and warnings.
+        Evaluates a group of real players: overall balance %, missing roles, skill spread,
+        reasons and warnings.
         """
-        # If roles or string IDs provided, construct archetype candidates
-        if roles and len(roles) >= 1:
-            candidates: list[MatchmakingCandidate] = []
-            for i, role in enumerate(roles[:5]):
-                cid = uuid.uuid4()
-                candidates.append(
-                    MatchmakingCandidate(
-                        user_id=cid,
-                        username=f"draft_{role.lower()}_{i+1}",
-                        primary_role=role,
-                        secondary_role="Support" if role != "Support" else "Sentinel",
-                        rank="Diamond 1",
-                        mmr=1500,
-                        win_rate=53.5,
-                        communication=80,
-                        leadership=75,
-                        strategy=80,
-                        teamwork=75,
-                        aggression=70,
-                        preferred_games=[game_name],
-                    )
-                )
-            target_size = max(2, len(candidates))
-            return self.engine.evaluate_squad(candidates, game_name=game_name, target_size=target_size)
+        members = [await self.build_candidate_profile(uid, game_name) for uid in dict.fromkeys(user_ids)]
+        return self.engine.evaluate_squad(members, game_name=game_name, target_size=len(members))
 
-        valid_uids: list[uuid.UUID] = []
-        if user_ids:
-            for u in user_ids:
-                if isinstance(u, uuid.UUID):
-                    valid_uids.append(u)
-                else:
-                    try:
-                        valid_uids.append(uuid.UUID(str(u)))
-                    except Exception:
-                        pass
-        elif player_ids:
-            for p in player_ids:
-                try:
-                    valid_uids.append(uuid.UUID(str(p)))
-                except Exception:
-                    pass
-
-        if len(valid_uids) < 2 or len(valid_uids) > 5:
-            # Fallback to simulated team evaluation if IDs are mock
-            archetypes = ["Duelist", "Controller", "Sentinel", "Initiator"]
-            candidates = [
-                MatchmakingCandidate(
-                    user_id=uuid.uuid4(),
-                    username=f"teammate_{r.lower()}",
-                    primary_role=r,
-                    secondary_role="Support",
-                    rank="Diamond 1",
-                    mmr=1500,
-                    win_rate=53.0,
-                    communication=80,
-                    leadership=75,
-                    strategy=80,
-                    teamwork=75,
-                    aggression=70,
-                    preferred_games=[game_name],
-                )
-                for r in archetypes[:max(2, len(player_ids or []))]
-            ]
-            return self.engine.evaluate_squad(candidates, game_name=game_name, target_size=len(candidates))
-
-        candidates = []
-        for uid in valid_uids:
-            cand = await self.build_candidate_profile(uid)
-            candidates.append(cand)
-
-        return self.engine.evaluate_squad(candidates, game_name=game_name, target_size=len(valid_uids))
+    async def find_candidates(
+        self,
+        user_id: uuid.UUID,
+        game_name: str,
+        limit: int,
+        target_region: str | None = None,
+    ) -> list[MatchmakingCandidate]:
+        """Returns active players of this game, without anyone blocked by or blocking the user."""
+        game = game_name.lower()
+        stmt = (
+            select(User.id)
+            .outerjoin(GamerProfile, GamerProfile.user_id == User.id)
+            .where(
+                User.id != user_id,
+                User.is_active.is_(True),
+                User.is_locked.is_(False),
+                or_(
+                    exists().where(GameAccount.user_id == User.id, func.lower(GameAccount.game_name) == game),
+                    func.lower(GamerProfile.favorite_game) == game,
+                    func.lower(cast(GamerProfile.preferred_games, String)).contains(f'"{game}"', autoescape=True),
+                ),
+                ~exists().where(
+                    Friendship.between(user_id, User.id),
+                    Friendship.status == FriendshipStatus.BLOCKED.value,
+                ),
+            )
+            .order_by(User.created_at.desc())
+            .limit(limit)
+        )
+        if target_region:
+            stmt = stmt.where(func.lower(GamerProfile.region) == target_region.lower())
+        ids = (await self.db.scalars(stmt)).all()
+        return [await self.build_candidate_profile(uid, game_name) for uid in ids]
 
     async def recommend_squads(
         self,
@@ -273,51 +235,10 @@ class MatchmakingService(BaseService[User]):
         Gathers candidate pool from the database, runs combinatorial squad optimization,
         and returns the top recommended squads for the requesting player.
         """
-        requester = await self.build_candidate_profile(user_id)
+        requester = await self.build_candidate_profile(user_id, game_name)
+        candidates = await self.find_candidates(user_id, game_name, candidate_pool_limit, target_region)
 
-        # Query pool of active candidate users (excluding the requester)
-        stmt = (
-            select(User.id)
-            .where(User.id != user_id, User.is_active == True)
-            .limit(candidate_pool_limit)
-        )
-        pool_res = await self.db.execute(stmt)
-        candidate_ids = pool_res.scalars().all()
-
-        if not candidate_ids:
-            # Fallback to simulated candidate pool across tactical archetypes
-            archetypes = ["Duelist", "Controller", "Sentinel", "Support", "Strategist", "Leader"]
-            candidates = []
-            for i, role in enumerate(archetypes):
-                cid = uuid.uuid4()
-                candidates.append(
-                    MatchmakingCandidate(
-                        user_id=cid,
-                        username=f"tactical_{role.lower()}_{i+1}",
-                        primary_role=role,
-                        secondary_role="Support" if role != "Support" else "Sentinel",
-                        rank="Diamond 1",
-                        mmr=requester.mmr + (i * 30 - 60),
-                        win_rate=53.5,
-                        communication=80,
-                        region=requester.region,
-                        languages=requester.languages,
-                        schedule_tags=requester.schedule_tags,
-                        preferred_games=[game_name],
-                    )
-                )
-        else:
-            candidates: list[MatchmakingCandidate] = []
-            for c_id in candidate_ids:
-                try:
-                    c = await self.build_candidate_profile(c_id)
-                    if target_region and c.region.lower() != target_region.lower():
-                        continue
-                    candidates.append(c)
-                except Exception:
-                    continue
-
-        top_squads = self.optimizer.recommend_squads(
+        top_squads = [] if not candidates else self.optimizer.recommend_squads(
             requester=requester,
             candidates=candidates,
             game_name=game_name,

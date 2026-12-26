@@ -21,6 +21,7 @@ from app.core.security import (
     create_access_token,
     create_password_reset_token,
     create_refresh_token,
+    password_claim,
 )
 from app.models.game_account import GameAccount
 from app.models.user import User
@@ -116,8 +117,8 @@ async def test_auth_service_refresh_tokens_errors():
         assert "User account is inactive" in exc.value.detail
 
     # 9. Successful refresh
-    active_user = User(id=valid_uuid, username="active", email="act@test.com", is_locked=False, is_active=True)
-    with patch("app.services.auth_service.decode_token", return_value={"type": TokenTypes.REFRESH.value, "sub": str(valid_uuid)}):
+    active_user = User(id=valid_uuid, username="active", email="act@test.com", password_hash="h", is_locked=False, is_active=True)
+    with patch("app.services.auth_service.decode_token", return_value={"type": TokenTypes.REFRESH.value, "sub": str(valid_uuid), **password_claim("h")}):
         service.user_service.get_by_id = AsyncMock(return_value=active_user)
         tokens = await service.refresh_tokens("valid_token")
         assert tokens.access_token is not None
@@ -174,8 +175,8 @@ async def test_auth_service_reset_password_branches():
         assert "User account associated with this token was not found" in exc.value.detail
 
     # 7. Successful reset
-    valid_user = User(id=valid_uuid, username="valid", email="val@test.com", is_locked=True, failed_login_attempts=5)
-    with patch("app.services.auth_service.decode_token", return_value={"type": TokenTypes.PASSWORD_RESET.value, "sub": str(valid_uuid)}):
+    valid_user = User(id=valid_uuid, username="valid", email="val@test.com", password_hash="h", is_locked=True, failed_login_attempts=5)
+    with patch("app.services.auth_service.decode_token", return_value={"type": TokenTypes.PASSWORD_RESET.value, "sub": str(valid_uuid), **password_claim("h")}):
         service.user_service.get_by_id = AsyncMock(return_value=valid_user)
         res = await service.reset_password(ResetPasswordRequest(token="valid_tok", new_password="NewSecurePassword123!"))
         assert "Password has been reset successfully" in res.message
@@ -190,7 +191,7 @@ async def test_auth_service_forgot_password():
     service = AuthService(mock_db)
 
     # User exists
-    user = User(id=uuid.uuid4(), username="forgot_user", email="forgot@test.com", is_active=True)
+    user = User(id=uuid.uuid4(), username="forgot_user", email="forgot@test.com", password_hash="h", is_active=True)
     service.user_service.get_by_email = AsyncMock(return_value=user)
     res = await service.forgot_password(ForgotPasswordRequest(email="forgot@test.com"))
     assert "password reset link has been dispatched" in res.message

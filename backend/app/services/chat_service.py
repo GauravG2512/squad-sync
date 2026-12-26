@@ -3,7 +3,6 @@ Chat Service implementing message persistence, history retrieval, and BR-2/BR-3 
 """
 
 from datetime import datetime, timezone
-import html
 import uuid
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,7 +28,7 @@ class ChatService:
         team_id: uuid.UUID | None = None,
     ) -> ChatMessageResponse:
         """Persists a chat message after validating boundaries (BR-2 block check, BR-3 team membership)."""
-        clean_content = html.escape(content.strip())
+        clean_content = content.strip()
         if not clean_content:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Message content cannot be empty.")
 
@@ -41,15 +40,13 @@ class ChatService:
             if sender_id == recipient_id:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot send message to yourself.")
 
-            f_stmt = select(Friendship).where(
-                or_(
-                    (Friendship.requester_id == sender_id) & (Friendship.addressee_id == recipient_id),
-                    (Friendship.requester_id == recipient_id) & (Friendship.addressee_id == sender_id),
-                )
+            blocked = await self.db.scalar(
+                select(Friendship.id).where(
+                    Friendship.between(sender_id, recipient_id),
+                    Friendship.status == FriendshipStatus.BLOCKED.value,
+                ).limit(1)
             )
-            f_res = await self.db.execute(f_stmt)
-            rel = f_res.scalar_one_or_none()
-            if rel and rel.status == FriendshipStatus.BLOCKED.value:
+            if blocked:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Cannot send message: player communication is restricted."
@@ -105,10 +102,10 @@ class ChatService:
                 (ChatMessage.sender_id == user_a_id) & (ChatMessage.recipient_id == user_b_id),
                 (ChatMessage.sender_id == user_b_id) & (ChatMessage.recipient_id == user_a_id),
             )
-        ).options(selectinload(ChatMessage.sender)).order_by(ChatMessage.created_at.asc()).limit(limit)
+        ).options(selectinload(ChatMessage.sender)).order_by(ChatMessage.created_at.desc()).limit(limit)
 
         res = await self.db.execute(stmt)
-        messages = res.scalars().all()
+        messages = reversed(res.scalars().all())  # newest page, shown oldest first
 
         return [
             ChatMessageResponse(
@@ -143,10 +140,10 @@ class ChatService:
 
         stmt = select(ChatMessage).where(
             ChatMessage.team_id == team_id
-        ).options(selectinload(ChatMessage.sender)).order_by(ChatMessage.created_at.asc()).limit(limit)
+        ).options(selectinload(ChatMessage.sender)).order_by(ChatMessage.created_at.desc()).limit(limit)
 
         res = await self.db.execute(stmt)
-        messages = res.scalars().all()
+        messages = reversed(res.scalars().all())  # newest page, shown oldest first
 
         return [
             ChatMessageResponse(

@@ -6,7 +6,7 @@ Represents friend connections, invitations, and blocking states between users.
 from enum import Enum
 import uuid
 
-from sqlalchemy import ForeignKey, String, UniqueConstraint, Uuid
+from sqlalchemy import and_, or_, ForeignKey, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
@@ -23,6 +23,7 @@ class Friendship(Base, TimestampMixin):
     """
     Friendship relationship between two users.
     Enforces uniqueness so duplicate invitations cannot be initiated between the same pair.
+    In a BLOCKED row the requester is always the user who blocked.
     """
 
     __tablename__ = "friendships"
@@ -63,6 +64,14 @@ class Friendship(Base, TimestampMixin):
     __table_args__ = (
         UniqueConstraint("requester_id", "addressee_id", name="uq_friendships_requester_addressee"),
     )
+
+    @classmethod
+    def between(cls, user_a: uuid.UUID, user_b: uuid.UUID):
+        """SQL condition matching the relationship of two users, whoever started it."""
+        return or_(
+            and_(cls.requester_id == user_a, cls.addressee_id == user_b),
+            and_(cls.requester_id == user_b, cls.addressee_id == user_a),
+        )
 
     def __repr__(self) -> str:
         return f"<Friendship requester={self.requester_id} addressee={self.addressee_id} status={self.status}>"

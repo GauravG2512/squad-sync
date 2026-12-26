@@ -34,10 +34,19 @@ export default function SquadCard({ squad, onSquadUpdated, onSquadDeleted, onOpe
       });
       if (onSquadUpdated) onSquadUpdated();
     } catch (err) {
-      alert('Failed to remove member from squad.');
+      alert(err.message || 'Failed to remove member from squad.');
     } finally {
       setRemovingMemberId(null);
     }
+  };
+
+  const handleCancelInvite = async (inviteId) => {
+    try {
+      await squadsApi.cancelInvite(inviteId);
+    } catch (err) {
+      alert(err.message || 'Failed to cancel the invitation.');
+    }
+    if (onSquadUpdated) onSquadUpdated(); // also when it failed: the player may just have answered
   };
 
   // Handle squad leader disbanding squad
@@ -61,8 +70,7 @@ export default function SquadCard({ squad, onSquadUpdated, onSquadDeleted, onOpe
       if (onSquadDeleted) onSquadDeleted(squad.id);
       else if (onSquadUpdated) onSquadUpdated();
     } catch (err) {
-      const msg = err.response?.data?.detail || err.response?.data?.message || 'Failed to disband squad.';
-      alert(msg);
+      alert(err.message || 'Failed to disband squad.');
     } finally {
       setIsDeleting(false);
     }
@@ -87,7 +95,7 @@ export default function SquadCard({ squad, onSquadUpdated, onSquadDeleted, onOpe
       if (onSquadDeleted) onSquadDeleted(squad.id);
       else if (onSquadUpdated) onSquadUpdated();
     } catch (err) {
-      alert('Failed to leave squad.');
+      alert(err.message || 'Failed to leave squad.');
     } finally {
       setIsLeaving(false);
     }
@@ -111,10 +119,12 @@ export default function SquadCard({ squad, onSquadUpdated, onSquadDeleted, onOpe
             <span className="matchBadge" style={{ background: 'rgba(34, 211, 238, 0.15)', color: 'var(--cyan)', borderColor: 'rgba(34, 211, 238, 0.35)' }}>
               {squad.game}
             </span>
-            <span className="matchBadge" style={{ background: 'rgba(139, 92, 246, 0.15)', color: 'var(--violet)', borderColor: 'rgba(139, 92, 246, 0.35)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-              <Award size={12} />
-              {squad.synergy_score}% Synergy
-            </span>
+            {squad.synergy_score > 0 && (
+              <span className="matchBadge" style={{ background: 'rgba(139, 92, 246, 0.15)', color: 'var(--violet)', borderColor: 'rgba(139, 92, 246, 0.35)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                <Award size={12} />
+                {squad.synergy_score}% Synergy
+              </span>
+            )}
           </div>
 
           <h3 style={{ fontSize: '18px', fontWeight: 600, color: '#ffffff', margin: '0 0 6px 0', fontFamily: "'Space Grotesk', sans-serif" }}>
@@ -325,6 +335,28 @@ export default function SquadCard({ squad, onSquadUpdated, onSquadDeleted, onOpe
           )}
         </div>
       </div>
+
+      {squad.pending_invites?.length > 0 && (
+        <div style={{ color: 'var(--text2)', fontSize: '12px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+          <span>Waiting for an answer:</span>
+          {squad.pending_invites.map((invite) => (
+            <span key={invite.id} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              {invite.username}
+              {isOwner && (
+                <button
+                  type="button"
+                  className="glassBtn"
+                  onClick={() => handleCancelInvite(invite.id)}
+                  aria-label={`Cancel invitation for ${invite.username}`}
+                  style={{ padding: '2px 8px', fontSize: '11px' }}
+                >
+                  Cancel
+                </button>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
 
       {/* INVITE TEAMMATE MODAL */}
       <InviteTeammateModal

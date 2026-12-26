@@ -184,8 +184,8 @@ class GamerProfileUpdate(BaseModel):
     def validate_avatar_url(cls, v: str | None) -> str | None:
         if v is not None and v.strip() != "":
             v = v.strip()
-            if not (v.startswith("http://") or v.startswith("https://")):
-                raise ValueError("Avatar URL must be a valid HTTP or HTTPS address.")
+            if not v.startswith(("http://", "https://", "/static/")):
+                raise ValueError("Avatar URL must be a valid HTTP or HTTPS address or local /static/ path.")
             return v
         return None
 

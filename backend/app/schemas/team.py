@@ -3,6 +3,7 @@ Team and Squad Management Pydantic v2 schemas.
 """
 
 from datetime import datetime
+from typing import Annotated
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,15 +14,33 @@ class TeamCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=100, description="Squad name")
     game: str = Field(..., min_length=2, max_length=50, description="Target game (e.g. VALORANT, CS2)")
     description: str | None = Field(None, max_length=500, description="Squad description or bio")
-    synergy_score: float = Field(default=85.0, ge=0.0, le=100.0, description="Predicted team synergy score")
-    member_ids: list[uuid.UUID] = Field(default_factory=list, description="Initial squad member user UUIDs")
-    member_roles: dict[str, str] = Field(default_factory=dict, description="Map of string(uuid) -> tactical role")
+    synergy_score: float = Field(default=0.0, ge=0.0, le=100.0, description="Predicted team synergy score")
+    member_ids: list[uuid.UUID] = Field(default_factory=list, max_length=5, description="Players to invite")
+    member_roles: dict[str, Annotated[str, Field(max_length=50)]] = Field(default_factory=dict, description="Map of string(uuid) -> tactical role")
 
 
 class TeamInviteRequest(BaseModel):
     """Payload to invite a player into an existing team."""
     user_id: uuid.UUID = Field(..., description="Target user UUID to invite")
     role: str = Field(default="Flex", max_length=50, description="Tactical role for the invited member")
+
+
+class TeamInviteAction(BaseModel):
+    """Answer to a squad invitation."""
+    action: str = Field(..., pattern="^(ACCEPT|REJECT)$", description="ACCEPT or REJECT")
+
+
+class TeamInviteResponse(BaseModel):
+    """Pending squad invitation."""
+    id: uuid.UUID
+    team_id: uuid.UUID
+    team_name: str
+    game: str
+    role: str
+    user_id: uuid.UUID
+    username: str
+    inviter_username: str
+    created_at: datetime
 
 
 class TeamMemberResponse(BaseModel):
@@ -49,4 +68,5 @@ class TeamResponse(BaseModel):
     synergy_score: float
     max_members: int
     members: list[TeamMemberResponse] = []
+    pending_invites: list[TeamInviteResponse] = []
     created_at: datetime

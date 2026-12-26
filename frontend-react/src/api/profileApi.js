@@ -34,11 +34,6 @@ export const profileApi = {
     return apiClient.get('/dna/me');
   },
 
-  // Get external linked accounts (Steam, Riot)
-  getLinkedAccounts: async () => {
-    return apiClient.get('/games/accounts');
-  },
-
   // Link an external account
   linkAccount: async (accountData) => {
     return apiClient.post('/games/accounts', accountData);

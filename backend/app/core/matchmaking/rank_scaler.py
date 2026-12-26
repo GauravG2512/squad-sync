@@ -37,7 +37,6 @@ _DOTA_MEDALS: dict[str, int] = {
 
 # CS2 Premier Rating / Skill Groups
 _CS2_TIERS: dict[str, int] = {
-    "silver i": 1000,
     "silver elite": 1300,
     "gold nova": 1600,
     "master guardian": 1900,
@@ -79,29 +78,13 @@ def normalize_rank_to_mmr(rank_str: object, rank_rating: object = 0) -> int:
     if tier_match:
         sub_tier = int(tier_match.group(1))
 
-    # Match against generic tiers
+    # CS2 names come first and longer names win: "Master Guardian" is not "Master", nor Dota's "Guardian"
     base_mmr = 1500
-    matched = False
-
-    for tier_name, tier_mmr in _GENERIC_TIERS.items():
-        if tier_name in clean:
-            base_mmr = tier_mmr
-            matched = True
+    for tiers in (_CS2_TIERS, _GENERIC_TIERS, _DOTA_MEDALS):
+        matches = [name for name in tiers if name in clean]
+        if matches:
+            base_mmr = tiers[max(matches, key=len)]
             break
-
-    if not matched:
-        for medal_name, medal_mmr in _DOTA_MEDALS.items():
-            if medal_name in clean:
-                base_mmr = medal_mmr
-                matched = True
-                break
-
-    if not matched:
-        for cs_tier, cs_mmr in _CS2_TIERS.items():
-            if cs_tier in clean:
-                base_mmr = cs_mmr
-                matched = True
-                break
 
     # Add sub-tier points (Tier 1 = +0, Tier 2 = +60, Tier 3 = +120)
     sub_tier_offset = max(0, (sub_tier - 1) * 60)

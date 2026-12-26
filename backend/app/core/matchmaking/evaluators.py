@@ -36,6 +36,9 @@ class SkillEvaluator:
         reasons: list[str] = []
         warnings: list[str] = []
 
+        if not player_a.rank or not player_b.rank:
+            return 70.0, [], ["Skill match unknown: at least one player has no rank for this game."]
+
         mmr_a = player_a.mmr
         mmr_b = player_b.mmr
         delta_mmr = abs(mmr_a - mmr_b)
@@ -56,7 +59,7 @@ class SkillEvaluator:
 
         # Win rate parity check
         wr_delta = abs(player_a.win_rate - player_b.win_rate)
-        if wr_delta <= 5.0:
+        if player_a.matches_played and player_b.matches_played and wr_delta <= 5.0:
             reasons.append(f"Matched win percentages ({player_a.win_rate:.1f}% vs {player_b.win_rate:.1f}%).")
 
         return skill_score, reasons, warnings
@@ -66,7 +69,9 @@ class SkillEvaluator:
         if not members:
             return 0.0, [], []
 
-        mmrs = [m.mmr for m in members]
+        mmrs = [m.mmr for m in members if m.rank]
+        if len(mmrs) < 2:
+            return 0.0, [], []
         mean_mmr = sum(mmrs) / len(mmrs)
         variance = sum((x - mean_mmr) ** 2 for x in mmrs) / len(mmrs)
         std_dev = round(math.sqrt(variance), 1)
@@ -145,6 +150,8 @@ class TeamBalanceEvaluator:
     ) -> tuple[float, dict[str, int], list[str], list[str], list[str]]:
         role_counts: dict[str, int] = {role: 0 for role in TACTICAL_ROLES}
         for m in members:
+            if m.primary_role == "Flex":  # no Gamer DNA yet, so it fills no known role
+                continue
             p_role = m.primary_role if m.primary_role in role_counts else "Support"
             role_counts[p_role] += 1
 
@@ -244,7 +251,10 @@ class ScheduleRegionEvaluator:
         warnings: list[str] = []
 
         # Region match
-        if player_a.region.lower() == player_b.region.lower():
+        if not player_a.region or not player_b.region:
+            region_score = 50.0
+            warnings.append("Region unknown: at least one player has not set it.")
+        elif player_a.region.lower() == player_b.region.lower():
             region_score = 100.0
             reasons.append(f"Identical server region ({player_a.region}); lowest possible network ping.")
         else:
@@ -263,15 +273,20 @@ class ScheduleRegionEvaluator:
         if overlap_tags:
             schedule_score = 100.0
             reasons.append(f"Compatible gaming schedule: {', '.join(sorted(overlap_tags))}.")
+        elif not player_a.schedule_tags or not player_b.schedule_tags:
+            schedule_score = 50.0
         else:
             schedule_score = 40.0
             warnings.append("Differing preferred availability windows; scheduling synchronized sessions may require planning.")
 
         # Preferred games
-        shared_games = set(player_a.preferred_games).intersection(set(player_b.preferred_games))
+        games_b = {g.lower() for g in player_b.preferred_games}
+        shared_games = {g for g in player_a.preferred_games if g.lower() in games_b}
         if shared_games:
             game_score = 100.0
             reasons.append(f"Common game interests: {', '.join(sorted(shared_games))}.")
+        elif not player_a.preferred_games or not player_b.preferred_games:
+            game_score = 50.0
         else:
             game_score = 30.0
             warnings.append(f"Differing main games ({player_a.preferred_games} vs {player_b.preferred_games}).")

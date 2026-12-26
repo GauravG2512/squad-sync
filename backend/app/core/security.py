@@ -4,6 +4,7 @@ Delegates to SecurityProvider for architectural consistency.
 """
 
 from datetime import timedelta
+import hashlib
 from typing import Any
 
 from app.providers.security_provider import security_provider
@@ -61,3 +62,13 @@ def create_password_reset_token(
 def decode_token(token: str) -> dict[str, Any]:
     """Decodes and validates a signed JWT token."""
     return security_provider.decode_token(token)
+
+
+def password_claim(password_hash: str) -> dict[str, str]:
+    """Ties a token to the current password: once the password changes, the token stops working."""
+    return {"pwd": hashlib.sha256(password_hash.encode()).hexdigest()[:32]}
+
+
+def matches_password(payload: dict[str, Any], password_hash: str) -> bool:
+    """True if the token was issued for the user's current password."""
+    return payload.get("pwd") == password_claim(password_hash)["pwd"]

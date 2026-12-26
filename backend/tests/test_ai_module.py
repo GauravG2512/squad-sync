@@ -130,7 +130,7 @@ async def test_ai_recommendations_authenticated(authenticated_client: AsyncClien
     payload = data["data"]
     assert "top_teammates" in payload
     assert isinstance(payload["top_teammates"], list)
-    assert len(payload["top_teammates"]) > 0
+    assert payload["top_teammates"] == []  # no other players: nobody is made up
 
 
 @pytest.mark.asyncio
@@ -142,7 +142,7 @@ async def test_ai_squad_authenticated(authenticated_client: AsyncClient):
     assert data["success"] is True
     payload = data["data"]
     assert "squad" in payload
-    assert len(payload["squad"]["members"]) == 5
+    assert [m["username"] for m in payload["squad"]["members"]] == ["pro_tester"]
     assert "overall_score" in payload["squad"]
     assert "missing_roles" in payload
     assert "confidence_score" in payload

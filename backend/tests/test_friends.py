@@ -3,12 +3,18 @@ Automated unit & integration tests for Friend Management and BR-2 blocking rules
 """
 
 import uuid
+from unittest.mock import AsyncMock
+
+from fastapi import HTTPException
 from httpx import AsyncClient
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import get_password_hash
+from app.core.websocket_manager import ws_manager
+from app.models.friendship import Friendship
 from app.models.user import User
+from app.services.friendship_service import FriendshipService
 
 
 @pytest.mark.asyncio
@@ -76,6 +82,35 @@ async def test_friend_blocking_enforces_br2(authenticated_client: AsyncClient, d
 
 
 @pytest.mark.asyncio
+async def test_only_blocker_can_unblock_and_rejected_can_retry(db_session: AsyncSession):
+    """A blocked player cannot lift the block; a rejected request can be sent again."""
+    a, b = (User(id=uuid.uuid4(), username=n, email=f"{n}@squadsync.gg", password_hash="x", is_active=True) for n in ("blk_a", "blk_b"))
+    a_id, b_id = a.id, b.id
+    db_session.add_all([a, b])
+    await db_session.commit()
+    service = FriendshipService(db_session)
+
+    first = await service.send_request(a_id, b_id)
+    await service.respond_to_request(first.id, b_id, "REJECT")
+    again = await service.send_request(a_id, b_id)
+    assert again.status == "PENDING"
+
+    blocked = await service.respond_to_request(again.id, b_id, "BLOCK")
+    for attempt in (
+        service.remove_friend(a_id, b_id),
+        service.respond_to_request(blocked.id, a_id, "ACCEPT"),
+        service.respond_to_request(blocked.id, a_id, "BLOCK"),
+        service.send_request(a_id, b_id),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await attempt
+        assert exc.value.status_code == 403
+
+    assert await service.remove_friend(b_id, a_id)
+    assert (await service.send_request(a_id, b_id)).status == "PENDING"
+
+
+@pytest.mark.asyncio
 async def test_search_players(authenticated_client: AsyncClient, db_session: AsyncSession, mock_user: User):
     """Test global gamer discovery search."""
     other_user = User(
@@ -93,3 +128,20 @@ async def test_search_players(authenticated_client: AsyncClient, db_session: Asy
     players = res.json()["data"]
     assert len(players) >= 1
     assert any(p["username"] == "searchable_sniper" for p in players)
+
+
+@pytest.mark.asyncio
+async def test_friends_list_shows_real_presence(authenticated_client: AsyncClient, db_session: AsyncSession, mock_user: User):
+    friend = User(id=uuid.uuid4(), username="presence", email="presence@squadsync.gg", password_hash="x", is_active=True)
+    db_session.add(friend)
+    await db_session.flush()
+    db_session.add(Friendship(requester_id=friend.id, addressee_id=mock_user.id, status="ACCEPTED"))
+    await db_session.commit()
+
+    socket = AsyncMock()
+    for online in (False, True):
+        if online:
+            await ws_manager.connect(socket, friend.id)
+        friends = (await authenticated_client.get("/api/v1/friends")).json()["data"]
+        assert [f["is_online"] for f in friends if f["username"] == "presence"] == [online]
+    await ws_manager.disconnect(socket, friend.id)

@@ -3,11 +3,12 @@ Friendship Service implementing social connectivity, friend requests, and blocki
 """
 
 import uuid
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from fastapi import HTTPException, status
 
+from app.core.websocket_manager import ws_manager
 from app.models.friendship import Friendship, FriendshipStatus
 from app.models.gamer_profile import GamerProfile
 from app.models.user import User
@@ -17,6 +18,17 @@ from app.schemas.friendship import FriendGamerItem, FriendshipResponse, PlayerSe
 class FriendshipService:
     def __init__(self, db: AsyncSession):
         self.db = db
+
+    async def _get_relation(self, user_a: uuid.UUID, user_b: uuid.UUID) -> Friendship | None:
+        """Returns the pair's relationship. Older data can hold two rows for a pair, so a block wins."""
+        rows = (await self.db.scalars(select(Friendship).where(Friendship.between(user_a, user_b)))).all()
+        priority = [s.value for s in (
+            FriendshipStatus.BLOCKED, FriendshipStatus.ACCEPTED, FriendshipStatus.PENDING, FriendshipStatus.REJECTED,
+        )]
+        return min(rows, key=lambda row: priority.index(row.status), default=None)
+
+    async def _delete_relation(self, user_a: uuid.UUID, user_b: uuid.UUID) -> None:
+        await self.db.execute(delete(Friendship).where(Friendship.between(user_a, user_b)))
 
     async def send_request(self, requester_id: uuid.UUID, addressee_id: uuid.UUID) -> FriendshipResponse:
         """Sends a friend request while enforcing BR-2 (no requests between blocked accounts)."""
@@ -34,15 +46,7 @@ class FriendshipService:
                 detail="Target player not found."
             )
 
-        # Check existing relationship in either direction
-        stmt = select(Friendship).where(
-            or_(
-                (Friendship.requester_id == requester_id) & (Friendship.addressee_id == addressee_id),
-                (Friendship.requester_id == addressee_id) & (Friendship.addressee_id == requester_id),
-            )
-        )
-        res = await self.db.execute(stmt)
-        existing = res.scalar_one_or_none()
+        existing = await self._get_relation(requester_id, addressee_id)
 
         if existing:
             if existing.status == FriendshipStatus.BLOCKED.value:
@@ -67,6 +71,8 @@ class FriendshipService:
                     await self.db.commit()
                     await self.db.refresh(existing)
                     return FriendshipResponse.model_validate(existing)
+            # Rejected earlier: replace the old record with a new request
+            await self._delete_relation(requester_id, addressee_id)
 
         # Create new friend request
         friendship = Friendship(
@@ -89,19 +95,32 @@ class FriendshipService:
             )
 
         action_upper = action.upper()
+        if current_user_id not in (friendship.requester_id, friendship.addressee_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized.")
+        if friendship.status == FriendshipStatus.BLOCKED.value:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account communication is restricted.")
+
         if action_upper == "BLOCK":
-            # Either party can block
-            if friendship.requester_id != current_user_id and friendship.addressee_id != current_user_id:
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized.")
-            friendship.status = FriendshipStatus.BLOCKED.value
-        elif action_upper == "ACCEPT":
+            # Either party can block; the new record names the blocker as requester
+            other_id = friendship.addressee_id if friendship.requester_id == current_user_id else friendship.requester_id
+            await self._delete_relation(current_user_id, other_id)
+            friendship = Friendship(
+                requester_id=current_user_id,
+                addressee_id=other_id,
+                status=FriendshipStatus.BLOCKED.value,
+            )
+            self.db.add(friendship)
+        elif action_upper in ("ACCEPT", "REJECT"):
             if friendship.addressee_id != current_user_id:
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the recipient can accept this invitation.")
-            friendship.status = FriendshipStatus.ACCEPTED.value
-        elif action_upper == "REJECT":
-            if friendship.addressee_id != current_user_id:
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the recipient can reject this invitation.")
-            friendship.status = FriendshipStatus.REJECTED.value
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Only the recipient can {action.lower()} this invitation.",
+                )
+            if friendship.status != FriendshipStatus.PENDING.value:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This request was already answered.")
+            friendship.status = (
+                FriendshipStatus.ACCEPTED.value if action_upper == "ACCEPT" else FriendshipStatus.REJECTED.value
+            )
         else:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid action: {action}")
 
@@ -134,7 +153,7 @@ class FriendshipService:
                     avatar_url=prof.avatar_url if prof else None,
                     primary_role=prof.primary_role if prof else None,
                     rank_tier=prof.rank_tier if prof else None,
-                    is_online=True,
+                    is_online=ws_manager.is_user_online(friend_user.id),
                     direction="friend",
                 )
             )
@@ -164,25 +183,20 @@ class FriendshipService:
                     avatar_url=prof.avatar_url if prof else None,
                     primary_role=prof.primary_role if prof else None,
                     rank_tier=prof.rank_tier if prof else None,
-                    is_online=True,
+                    is_online=ws_manager.is_user_online(sender.id),
                     direction="incoming",
                 )
             )
         return items
 
     async def remove_friend(self, user_id: uuid.UUID, friend_user_id: uuid.UUID) -> bool:
-        """Removes friendship connection."""
-        stmt = select(Friendship).where(
-            or_(
-                (Friendship.requester_id == user_id) & (Friendship.addressee_id == friend_user_id),
-                (Friendship.requester_id == friend_user_id) & (Friendship.addressee_id == user_id),
-            )
-        )
-        res = await self.db.execute(stmt)
-        record = res.scalar_one_or_none()
+        """Removes a friendship or request, or lifts a block that this user placed."""
+        record = await self._get_relation(user_id, friend_user_id)
         if not record:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Friendship not found.")
-        await self.db.delete(record)
+        if record.status == FriendshipStatus.BLOCKED.value and record.requester_id != user_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account communication is restricted.")
+        await self._delete_relation(user_id, friend_user_id)
         await self.db.commit()
         return True
 
@@ -205,14 +219,7 @@ class FriendshipService:
         results: list[PlayerSearchResult] = []
         for u in users:
             # Check relationship status with current user
-            f_stmt = select(Friendship).where(
-                or_(
-                    (Friendship.requester_id == current_user_id) & (Friendship.addressee_id == u.id),
-                    (Friendship.requester_id == u.id) & (Friendship.addressee_id == current_user_id),
-                )
-            )
-            f_res = await self.db.execute(f_stmt)
-            f_rel = f_res.scalar_one_or_none()
+            f_rel = await self._get_relation(current_user_id, u.id)
 
             rel_status = None
             if f_rel:

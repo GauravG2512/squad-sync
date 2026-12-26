@@ -67,6 +67,7 @@ class MockRiotAdapter(GameProvider):
             )
         return AccountVerificationResult(
             is_valid=True,
+            is_owner=True,
             account_identifier=account_identifier,
             in_game_name="Valkyrie",
             tagline="NA1",
@@ -313,6 +314,72 @@ async def test_game_service_link_duplicate_account_conflict(
 
 
 @pytest.mark.asyncio
+async def test_game_service_link_account_failed_verification_is_unverified(
+    mock_db_session: AsyncMock,
+    test_registry: GameProviderRegistry,
+):
+    """A failed provider check links the account as unverified instead of crashing."""
+    mock_account_repo = AsyncMock()
+    mock_account_repo.get_user_account_by_platform.return_value = None
+    mock_account_repo.create.side_effect = lambda acc: acc
+    service = GameService(
+        db=mock_db_session,
+        account_repo=mock_account_repo,
+        stat_repo=AsyncMock(),
+        registry=test_registry,
+    )
+
+    account = await service.link_account(
+        user_id=uuid.uuid4(),
+        payload=GameAccountLinkRequest(
+            platform="riot",
+            game_name="Valorant",
+            account_identifier="invalid-id",
+            in_game_name="Someone",
+        ),
+    )
+
+    assert account.account_identifier == "invalid-id"
+    assert account.is_verified is False
+
+
+@pytest.mark.asyncio
+async def test_game_service_link_duplicate_checks_resolved_identifier(
+    mock_db_session: AsyncMock,
+):
+    """The duplicate check uses the provider's identifier and runs before the primary is demoted."""
+    provider = AsyncMock()
+    provider.verify_account.return_value = AccountVerificationResult(
+        is_valid=True, account_identifier="real-puuid", in_game_name="Valkyrie"
+    )
+    registry = MagicMock()
+    registry.get.return_value = provider
+    mock_account_repo = AsyncMock()
+    service = GameService(
+        db=mock_db_session,
+        account_repo=mock_account_repo,
+        stat_repo=AsyncMock(),
+        registry=registry,
+    )
+
+    with pytest.raises(ConflictException):
+        await service.link_account(
+            user_id=uuid.uuid4(),
+            payload=GameAccountLinkRequest(
+                platform="riot",
+                game_name="Valorant",
+                account_identifier="riot_123_valkyrie",
+                in_game_name="Valkyrie",
+                is_primary=True,
+            ),
+        )
+
+    lookup = mock_account_repo.get_user_account_by_platform.call_args.kwargs
+    assert lookup["account_identifier"] == "real-puuid"
+    assert not mock_account_repo.get_primary_account.called
+
+
+@pytest.mark.asyncio
 async def test_game_service_sync_account_success(
     mock_db_session: AsyncMock,
     test_registry: GameProviderRegistry,
@@ -366,6 +433,8 @@ async def test_game_service_sync_account_success(
     assert stats[0].rank == "Immortal 2"
     assert mock_account_repo.update_sync_data.called
     assert mock_stat_repo.upsert_stat.called
+    # The attributes must be real PlayerStat columns, or the first sync crashes
+    PlayerStat(**mock_stat_repo.upsert_stat.call_args.kwargs["stat_attributes"])
 
 
 @pytest.mark.asyncio

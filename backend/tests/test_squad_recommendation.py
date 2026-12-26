@@ -2,10 +2,10 @@
 Unit and integration tests for the Squad Recommendation Engine.
 Validates Compatibility Score, Role Balance, Skill Balance, Communication,
 Leadership Distribution, Top 10 Teammates, Best 5-Player Squad, Missing Roles,
-Confidence scoring, CandidateRepository, Service layer, and FastAPI endpoint.
+Confidence scoring, Service layer, and FastAPI endpoint.
 """
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 import uuid
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -20,11 +20,7 @@ from app.core.squad_recommendation import (
     default_squad_config,
 )
 from app.main import app
-from app.models.gamer_dna import GamerDNA
-from app.models.gamer_profile import GamerProfile
-from app.models.player_stat import PlayerStat
 from app.models.user import User
-from app.repositories.candidate_repository import CandidateRepository
 from app.schemas.matchmaking import MatchmakingCandidate
 from app.services.squad_recommendation_service import SquadRecommendationService
 
@@ -206,79 +202,23 @@ def test_engine_top_10_and_best_5_player_squad():
 
 
 # ------------------------------------------------------------------------------
-# CandidateRepository Unit Tests
-# ------------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_candidate_repository_hydration():
-    """Test candidate repository correctly builds candidate from user entity."""
-    mock_db = AsyncMock()
-    repo = CandidateRepository(db=mock_db)
-
-    user = User(
-        id=uuid.uuid4(),
-        username="db_tester",
-        email="test@squadsync.gg",
-        password_hash="pw",
-    )
-
-    # Mock execute results for profile, dna, stats
-    mock_prof = MagicMock()
-    mock_prof.scalar_one_or_none.return_value = GamerProfile(
-        region="NA-East",
-        language="en",
-        preferred_games=["Valorant"],
-        preferred_roles=["Controller"],
-    )
-    mock_dna = MagicMock()
-    mock_dna.scalar_one_or_none.return_value = GamerDNA(
-        leadership=70, communication=80, primary_role="Controller"
-    )
-    mock_stat = MagicMock()
-    mock_stat.scalars.return_value.first.return_value = PlayerStat(
-        current_rank="Diamond 2", rank_rating=65, matches_played=80, win_rate=56.0
-    )
-
-    mock_db.execute.side_effect = [mock_prof, mock_dna, mock_stat]
-
-    cand = await repo.build_candidate_for_user(user, target_game="Valorant")
-    assert cand.username == "db_tester"
-    assert cand.region == "NA-East"
-    assert cand.primary_role == "Controller"
-    assert cand.communication == 80
-
-
-# ------------------------------------------------------------------------------
 # Service Layer Tests
 # ------------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_squad_recommendation_service_archetype_fallback():
-    """Test service falls back to generating tactical archetypes when candidate pool is sparse."""
-    mock_db = AsyncMock()
-    mock_candidate_repo = AsyncMock()
-    mock_user_repo = AsyncMock()
-
+async def test_squad_recommendation_never_invents_players():
+    """Without other players of the game, the result holds only the requesting player."""
     user_id = uuid.uuid4()
-    mock_user_repo.get_by_id.return_value = User(
-        id=user_id, username="LoneWolf", email="lone@squadsync.gg", password_hash="hash"
-    )
-    mock_candidate_repo.build_candidate_for_user.return_value = MatchmakingCandidate(
-        user_id=user_id, username="LoneWolf", primary_role="Duelist"
-    )
-    # Empty DB pool
-    mock_candidate_repo.get_candidate_pool.return_value = []
+    matchmaking = AsyncMock()
+    matchmaking.build_candidate_profile.return_value = MatchmakingCandidate(user_id=user_id, username="LoneWolf")
+    matchmaking.find_candidates.return_value = []
 
-    service = SquadRecommendationService(
-        db=mock_db,
-        candidate_repo=mock_candidate_repo,
-        user_repo=mock_user_repo,
-    )
-
-    result = await service.recommend_for_user(user_id=user_id, game_name="Valorant")
-    assert len(result.best_5_player_squad.members) == 5
-    assert len(result.top_10_teammates) >= 4
-    assert result.confidence_score > 0.40
+    service = SquadRecommendationService(db=AsyncMock(), matchmaking=matchmaking)
+    result = await service.recommend_for_user(user_id=user_id, game_name="Dota 2")
+    assert [m.username for m in result.best_5_player_squad.members] == ["LoneWolf"]
+    assert result.best_5_player_squad.compatibility_score == 0
+    assert result.top_10_teammates == []
+    matchmaking.find_candidates.assert_awaited_once_with(user_id, "Dota 2", 40, None)
 
 
 # ------------------------------------------------------------------------------
@@ -307,7 +247,7 @@ async def test_squad_recommend_endpoint_authenticated(authenticated_client: Asyn
     squad_data = data["data"]
     assert "top_10_teammates" in squad_data
     assert "best_5_player_squad" in squad_data
-    assert len(squad_data["best_5_player_squad"]["members"]) == 5
+    assert [m["username"] for m in squad_data["best_5_player_squad"]["members"]] == ["pro_tester"]
     assert "missing_roles" in squad_data
     assert "confidence_score" in squad_data
     assert "summary" in squad_data

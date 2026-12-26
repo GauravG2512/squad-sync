@@ -68,6 +68,18 @@ def format_valorant_tier(tier: int | None) -> str:
     return VALORANT_TIERS.get(tier, "Unranked")
 
 
+def get_riot_routing_region(region_str: str | None) -> str:
+    """Map in-game region code to official Riot Account-V1 continental routing cluster."""
+    r = (region_str or "").lower().strip()
+    if r in ("na", "br", "lan", "las", "latam", "americas"):
+        return "americas"
+    elif r in ("kr", "jp", "ap", "sea", "oce", "asia", "in"):
+        return "asia"
+    elif r in ("eu", "eun", "eune", "euw", "tr", "ru", "europe"):
+        return "europe"
+    return "americas"
+
+
 class RiotProvider(GameProvider):
     """
     Adapter integrating Riot Games (Valorant, LoL) via Riot Sign-On (RSO) and Riot APIs.
@@ -129,6 +141,8 @@ class RiotProvider(GameProvider):
         Exchange RSO authorization code for access and ID tokens.
         """
         if not self.client_id or not self.client_secret:
+            if not settings.is_development:
+                raise ProviderAuthException("Riot sign-in is not configured.", platform="riot")
             # Fallback mock payload if credentials are not yet configured
             return {
                 "access_token": f"mock_rso_access_token_{code}",
@@ -160,7 +174,7 @@ class RiotProvider(GameProvider):
         """
         Query Riot Sign-On /userinfo endpoint with Bearer token to retrieve player PUUID.
         """
-        if access_token.startswith("mock_rso_"):
+        if settings.is_development and access_token.startswith("mock_rso_"):
             return {
                 "sub": f"puuid-rso-{access_token[-8:]}",
                 "cpid": "NA1",
@@ -191,7 +205,7 @@ class RiotProvider(GameProvider):
         Enables seamless verification with Riot Developer API keys (RGAPI-...).
         """
         region_str = region or settings.RIOT_DEFAULT_REGION
-        routing_region = "americas" if region_str in ("na", "br", "lan", "las") else "asia" if region_str in ("kr", "jp") else "europe"
+        routing_region = get_riot_routing_region(region_str)
 
         if not self.api_key:
             return ProviderProfileData(
@@ -248,14 +262,17 @@ class RiotProvider(GameProvider):
         """
         puuid = account_identifier.strip()
         auth_payload = auth_payload or {}
+        is_owner = False
 
         # 1. Check if an RSO authorization code or access token was provided
         if "code" in auth_payload:
             tokens = await self.exchange_code_for_tokens(auth_payload["code"])
             access_token = tokens.get("access_token", "")
             userinfo = await self.fetch_userinfo(access_token)
-            verified_puuid = userinfo.get("sub", puuid)
-            puuid = verified_puuid
+            puuid = userinfo.get("sub")
+            if not puuid:
+                raise ProviderAuthException("Riot did not return an account ID.", platform="riot")
+            is_owner = True
             profile = await self.fetch_profile(puuid)
         elif "access_token" in auth_payload:
             userinfo = await self.fetch_userinfo(auth_payload["access_token"])
@@ -278,6 +295,8 @@ class RiotProvider(GameProvider):
 
         return AccountVerificationResult(
             is_valid=True,
+            # Only our own code exchange proves ownership: a Riot ID is public, a token may come from another app
+            is_owner=is_owner,
             account_identifier=puuid,
             in_game_name=profile.in_game_name,
             tagline=profile.tagline,
@@ -315,7 +334,7 @@ class RiotProvider(GameProvider):
             )
 
         # When API key is configured, query official Account-V1 API
-        routing_region = "americas" if region_str in ("na", "br", "lan", "las") else "asia" if region_str in ("kr", "jp") else "europe"
+        routing_region = get_riot_routing_region(region_str)
         url = f"https://{routing_region}.api.riotgames.com/riot/account/v1/accounts/by-puuid/{puuid}"
         headers = {"X-Riot-Token": self.api_key}
 
@@ -359,63 +378,10 @@ class RiotProvider(GameProvider):
         **kwargs: Any,
     ) -> list[ProviderStatsData]:
         """
-        Fetch normalized competitive telemetry for Riot:
-        - PUUID
-        - Summoner Name / Riot Handle
-        - Rank
-        - Current Season
-        - Preferred Agent
-        - Competitive Tier
+        Riot's match and rank data needs a production API key, which this app does not have.
+        Return no stats rather than invented ones, because matchmaking reads what is saved.
         """
-        puuid = account_identifier.strip()
-        current_season = season or "Episode 8: Act 3"
-        game_mode_str = game_mode or "competitive"
-
-        # Check kwargs or mock overrides for telemetry values
-        competitive_tier = kwargs.get("competitive_tier", 25)  # Default: Immortal 2
-        rank_name = format_valorant_tier(competitive_tier)
-        preferred_agent = kwargs.get("preferred_agent", "Jett")
-        summoner_name = kwargs.get("summoner_name")
-
-        if not summoner_name:
-            profile = await self.fetch_profile(puuid, region=region)
-            summoner_name = profile.in_game_name
-
-        wins = kwargs.get("wins", 64)
-        losses = kwargs.get("losses", 36)
-        total_matches = wins + losses
-        win_rate = round((wins / total_matches * 100), 2) if total_matches > 0 else 0.0
-
-        raw_telemetry = {
-            "puuid": puuid,
-            "summoner_name": summoner_name,
-            "rank": rank_name,
-            "current_season": current_season,
-            "preferred_agent": preferred_agent,
-            "competitive_tier": competitive_tier,
-            "wins": wins,
-            "losses": losses,
-            "win_rate": win_rate,
-            "kd_ratio": 1.32,
-            "headshot_percentage": 27.5,
-        }
-
-        stat = ProviderStatsData(
-            season=current_season,
-            game_mode=game_mode_str,
-            rank=rank_name,
-            rank_tier=competitive_tier,
-            rank_rating=kwargs.get("rank_rating", 175),
-            matches_played=total_matches,
-            wins=wins,
-            losses=losses,
-            win_rate=win_rate,
-            kd_ratio=1.32,
-            headshot_percentage=27.5,
-            raw_stats=raw_telemetry,
-        )
-
-        return [stat]
+        return []
 
     async def sync(
         self,

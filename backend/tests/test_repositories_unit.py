@@ -282,7 +282,7 @@ async def test_user_repository_queries():
     user.failed_login_attempts = 4
     attempts_locked = await repo.record_failed_attempt(user, max_attempts=5)
     assert attempts_locked == 5
-    assert user.is_locked is True
+    assert user.is_temporarily_locked is True
 
     # reset_failed_attempts
     await repo.reset_failed_attempts(user)

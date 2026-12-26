@@ -19,6 +19,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import AsyncSessionLocal, engine
 from app.core.security import get_password_hash
 from app.models import (
@@ -43,6 +44,10 @@ PASSWORD_HASH = get_password_hash("password123")
 
 
 async def seed():
+    if not settings.is_development:
+        print("[!] Demo data has public passwords, so it is only seeded when ENVIRONMENT=development.")
+        return
+
     print("[*] Verifying database schema...")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

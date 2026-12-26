@@ -32,10 +32,9 @@ export default function ProfileHub({ onRetakeDna }) {
 
   const fetchProfileData = async () => {
     try {
-      const [profileRes, dnaRes, accountsRes] = await Promise.allSettled([
+      const [profileRes, dnaRes] = await Promise.allSettled([
         profileApi.getProfile(),
         profileApi.getDnaCard(),
-        profileApi.getLinkedAccounts(),
       ]);
 
       if (profileRes.status === 'fulfilled') {
@@ -54,10 +53,6 @@ export default function ProfileHub({ onRetakeDna }) {
 
       if (dnaRes.status === 'fulfilled') {
         setDnaCard(dnaRes.value?.data || dnaRes.value);
-      }
-
-      if (accountsRes.status === 'fulfilled') {
-        setLinkedAccounts(accountsRes.value?.data || accountsRes.value || []);
       }
     } catch (err) {
       console.warn('Profile fetch warning:', err);

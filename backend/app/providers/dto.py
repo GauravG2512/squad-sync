@@ -16,6 +16,8 @@ class AccountVerificationResult:
     is_valid: bool
     account_identifier: str
     in_game_name: str
+    # True only when the platform itself proved the user owns the account (OpenID / RSO sign-in)
+    is_owner: bool = False
     tagline: str | None = None
     region: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)

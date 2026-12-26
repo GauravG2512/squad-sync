@@ -4,7 +4,7 @@
 
 **AI-powered squad matchmaking for competitive gamers**
 
-*Built with FastAPI · React · SQLite/PostgreSQL · WebSockets*
+*Built with FastAPI · React · PostgreSQL · WebSockets*
 
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](https://python.org)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.111+-009688?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
@@ -52,7 +52,7 @@ Supports **VALORANT, CS2, Apex Legends, Rainbow Six Siege, Dota 2**, and **Call 
 | Framework | FastAPI 0.111+ |
 | Runtime | Python 3.12+ |
 | ORM | SQLAlchemy 2.0 (async) |
-| Database | SQLite (dev) / PostgreSQL (prod) |
+| Database | PostgreSQL |
 | Migrations | Alembic |
 | Auth | JWT (PyJWT) + bcrypt (passlib) |
 | Real-Time | WebSockets (native FastAPI) |
@@ -241,10 +241,11 @@ Copy `backend/.env.example` to `backend/.env` and set:
 # Required for production — generate with: openssl rand -hex 32
 SECRET_KEY=your-cryptographically-secure-secret-key
 
-# Database (defaults to SQLite for local dev)
-DATABASE_URL=sqlite+aiosqlite:///./squadsync.db
-# For PostgreSQL:
-# DATABASE_URL=postgresql+asyncpg://user:password@localhost:5432/squadsync_db
+# development creates the tables and demo accounts; production does neither
+ENVIRONMENT=development
+
+# PostgreSQL (5431 is the port of the Docker database)
+DATABASE_URL=postgresql+asyncpg://user:password@localhost:5431/squadsync_db
 
 # Optional — External API Integrations
 STEAM_API_KEY=               # Steam Web API key (for Dota 2 stats)
@@ -253,7 +254,7 @@ RIOT_CLIENT_ID=              # Riot RSO OAuth client ID
 RIOT_CLIENT_SECRET=          # Riot RSO OAuth client secret
 ```
 
-> For local development with SQLite, the app works **out of the box with no external keys required**.
+> Local development needs a running PostgreSQL, but **no external keys**.
 
 ---
 
@@ -283,6 +284,9 @@ cd backend
 .venv\Scripts\pytest                     # Windows
 # source .venv/bin/activate && pytest    # macOS/Linux
 ```
+
+Tests use their own database: the name of your database plus `_test`, created automatically.
+To use another one, set `TEST_DATABASE_URL`. Its name must contain `test`, because tests delete all data in it.
 
 Run with coverage report:
 
@@ -321,20 +325,25 @@ Full interactive documentation is available at **http://127.0.0.1:8000/docs** wh
 | `GET` | `/api/v1/profile/me` | Get authenticated user profile |
 | `PUT` | `/api/v1/profile/me` | Update gamer profile details |
 | `POST` | `/api/v1/profile/avatar` | Upload avatar image (JPG, PNG, WEBP, GIF, max 5MB) |
-| `POST` | `/api/v1/survey/submit` | Submit Gamer DNA™ survey |
-| `GET` | `/api/v1/dna/my-card` | Get Gamer DNA™ card and psychometric radar |
-| `POST` | `/api/v1/matchmaking/find` | Trigger AI squad matchmaking |
-| `GET` | `/api/v1/compatibility/{user_id}` | Get pairwise compatibility score & explainability |
-| `GET` | `/api/v1/squads/recommendations` | Get optimal 5-player squad recommendations |
-| `POST` | `/api/v1/teams/` | Create a competitive squad |
-| `GET` | `/api/v1/friends/` | List confirmed friends |
+| `GET` | `/api/v1/survey/questions` | Get the survey questions |
+| `POST` | `/api/v1/survey` | Submit survey answers |
+| `POST` | `/api/v1/dna/generate` | Generate and save Gamer DNA™ |
+| `GET` | `/api/v1/dna/me` | Get Gamer DNA™ card and psychometric radar |
+| `GET` | `/api/v1/matchmaking/candidates` | List players of a game with match scores |
+| `POST` | `/api/v1/matchmaking/evaluate-team` | Score a group of 2–5 players |
+| `GET` | `/api/v1/compatibility/compare/{target_user_id}` | Get pairwise compatibility score |
+| `POST` | `/api/v1/squads/recommend` | Get the best squad and top 10 teammates |
+| `POST` | `/api/v1/teams` | Create a squad and invite players |
+| `GET` | `/api/v1/teams/invites` | List your squad invitations |
+| `PUT` | `/api/v1/teams/invites/{invite_id}` | Accept or decline an invitation |
+| `GET` | `/api/v1/friends` | List confirmed friends |
 | `GET` | `/api/v1/friends/requests` | List pending friend invitations |
 | `GET` | `/api/v1/news` | Get esports news & patch notes (NewsAPI + DB cache) |
 | `POST` | `/api/v1/news` | Publish news article (Admin only) |
 | `GET` | `/api/v1/admin/analytics` | Get platform KPI metrics and moderation queue |
 | `WS` | `/api/v1/chat/ws` | Real-time WebSocket tactical chat connection |
-| `GET` | `/api/v1/games/steam/link` | Initiate Steam OpenID flow |
-| `GET` | `/api/v1/games/riot/link` | Initiate Riot RSO OAuth flow |
+| `GET` | `/api/v1/games/steam/login` | Initiate Steam OpenID flow |
+| `GET` | `/api/v1/games/riot/login` | Initiate Riot RSO OAuth flow |
 | `GET` | `/health` | Health check |
 
 ---
@@ -363,7 +372,7 @@ FastAPI (Uvicorn, port 8000)
   │                       │       │               │
   │                       │       │               └── SQLAlchemy async ORM
   │                       │       │                       │
-  │                       │       │                       └── SQLite / PostgreSQL
+  │                       │       │                       └── PostgreSQL
   │                       │       │
   │                       │       └── AI Engines (app/core/)
   │                       │               ├── Compatibility Engine

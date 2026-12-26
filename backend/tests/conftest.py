@@ -10,11 +10,12 @@ import os
 from typing import Any
 import uuid
 
+import asyncpg
 import httpx
 from httpx import ASGITransport, AsyncClient
 import pytest
 import pytest_asyncio
-from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -22,7 +23,43 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from app.config import settings
+os.environ.setdefault("ENVIRONMENT", "development")  # before app settings load; the default is production
+
+from app.core.config import settings
+
+
+def _use_test_database() -> str:
+    """
+    Points the whole app at a separate test database, so tests never touch the development data.
+    Default: the development database's name plus "_test", created if it does not exist yet.
+    """
+    url = make_url(os.environ.get("TEST_DATABASE_URL") or settings.SQLALCHEMY_DATABASE_URI)
+    if not os.environ.get("TEST_DATABASE_URL"):
+        url = url.set(database=f"{url.database}_test")
+    if "test" not in (url.database or "").lower():
+        pytest.exit("Tests delete all data: the database name in TEST_DATABASE_URL must contain 'test'.", 1)
+
+    async def create_if_missing() -> None:
+        conn = await asyncpg.connect(
+            host=url.host, port=url.port, user=url.username, password=url.password, database="postgres", timeout=5
+        )
+        try:
+            if not await conn.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", url.database):
+                await conn.execute(f'CREATE DATABASE "{url.database}"')
+        finally:
+            await conn.close()
+
+    try:
+        asyncio.run(create_if_missing())
+    except Exception as e:
+        print(f"Test database not reachable, tests that need it will be limited: {type(e).__name__}")
+
+    settings.DATABASE_URL = url.render_as_string(hide_password=False)  # before app.core.database loads
+    return settings.SQLALCHEMY_DATABASE_URI
+
+
+TEST_DATABASE_URL = _use_test_database()
+
 from app.core.dependencies import get_current_active_user, get_current_user, get_db
 from app.core.security import create_access_token, get_password_hash
 from app.models.base import Base
@@ -30,12 +67,6 @@ from app.main import app
 from app.models.user import User
 
 from sqlalchemy.pool import NullPool
-
-# Test Database Connection URL (PostgreSQL)
-TEST_DATABASE_URL = os.environ.get(
-    "TEST_DATABASE_URL",
-    settings.SQLALCHEMY_DATABASE_URI,
-)
 
 
 @pytest_asyncio.fixture
@@ -56,19 +87,12 @@ async def test_engine() -> AsyncGenerator[AsyncEngine | None, None]:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
         yield engine
-        # Only wipe tables if a dedicated TEST_DATABASE_URL was explicitly provided that is separate from dev DB
-        is_distinct_test_db = (
-            os.environ.get("TEST_DATABASE_URL")
-            and "test" in os.environ.get("TEST_DATABASE_URL", "").lower()
-            and os.environ.get("TEST_DATABASE_URL") != settings.SQLALCHEMY_DATABASE_URI
-        )
-        if is_distinct_test_db:
-            try:
-                async with engine.begin() as conn:
-                    for table in reversed(Base.metadata.sorted_tables):
-                        await conn.execute(table.delete())
-            except Exception:
-                pass
+        try:
+            async with engine.begin() as conn:
+                for table in reversed(Base.metadata.sorted_tables):
+                    await conn.execute(table.delete())
+        except Exception:
+            pass
         await engine.dispose()
     except Exception:
         # If live PostgreSQL server is unreachable with current credentials, yield None

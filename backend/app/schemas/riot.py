@@ -29,6 +29,10 @@ class RiotLoginUrlResponse(BaseModel):
         ...,
         description="Whether a valid Riot Client ID is configured in settings",
     )
+    api_key_configured: bool = Field(
+        default=False,
+        description="Whether a valid Riot Developer API key is configured in settings",
+    )
     redirect_uri: str = Field(
         ...,
         description="Redirect URI registered with Riot Games Developer Portal",

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { friendsApi } from '../../api/friendsApi';
+import { squadsApi } from '../../api/squadsApi';
 import { getAvatarSrc } from '../../api/client';
 import { 
   Bell, 
@@ -12,41 +13,10 @@ import {
   ArrowRight,
   MessageSquare
 } from 'lucide-react';
-import { playNotificationSound } from '../../utils/audio';
+import { playNotificationSound, triggerAppNotification } from '../../utils/audio';
 
-const DEFAULT_ACTIVITY_NOTIFICATIONS = [
-  {
-    id: 'squad-inv-1',
-    type: 'squad_invite',
-    title: 'Squad Invitation',
-    sender: 'SovaIntel',
-    target: 'Phantom Vanguards',
-    message: 'Request from SovaIntel to join squad "Phantom Vanguards"',
-    time: '5m ago',
-    read: false,
-    game: 'VALORANT',
-  },
-  {
-    id: 'friend-acc-1',
-    type: 'friend_accepted',
-    title: 'Request Accepted',
-    sender: 'OmenSmokes',
-    message: 'Your friend request to OmenSmokes has been accepted!',
-    time: '15m ago',
-    read: false,
-  },
-  {
-    id: 'squad-req-1',
-    type: 'squad_request',
-    title: 'Squad Join Request',
-    sender: 'CypherLock',
-    target: 'Phantom Vanguards',
-    message: 'Request from CypherLock to join your squad roster',
-    time: '35m ago',
-    read: false,
-    game: 'VALORANT',
-  },
-];
+// Fake samples that older versions saved in the browser
+const OLD_SAMPLE_IDS = ['squad-inv-1', 'friend-acc-1', 'squad-req-1'];
 
 export default function NotificationDropdown({ onNavigateTab }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -54,9 +24,9 @@ export default function NotificationDropdown({ onNavigateTab }) {
   const [activityNotifs, setActivityNotifs] = useState(() => {
     try {
       const saved = localStorage.getItem('squadsync_notifications');
-      if (saved) return JSON.parse(saved);
+      if (saved) return JSON.parse(saved).filter((n) => !OLD_SAMPLE_IDS.includes(n.id));
     } catch (_) {}
-    return DEFAULT_ACTIVITY_NOTIFICATIONS;
+    return [];
   });
   const [actionLoadingId, setActionLoadingId] = useState(null);
   const dropdownRef = useRef(null);
@@ -82,11 +52,27 @@ export default function NotificationDropdown({ onNavigateTab }) {
     return () => window.removeEventListener('squadsync_notification', handleAppNotification);
   }, []);
 
-  const fetchFriendRequests = async () => {
+  const fetchPending = async () => {
     try {
-      const res = await friendsApi.getPendingRequests();
-      const list = res?.data || res || [];
-      const arr = Array.isArray(list) ? list : [];
+      const [friendRes, inviteRes] = await Promise.all([
+        friendsApi.getPendingRequests(),
+        squadsApi.getMyInvites(),
+      ]);
+      const arr = [
+        ...(inviteRes?.data || []).map((i) => ({
+          id: i.id,
+          kind: 'squad',
+          name: i.team_name,
+          text: `${i.inviter_username} invited you (${i.game}, ${i.role})`,
+        })),
+        ...(friendRes?.data || []).map((r) => ({
+          id: r.friendship_id,
+          kind: 'friend',
+          name: r.gamer_tag || r.username || 'Gamer',
+          avatar_url: r.avatar_url,
+          text: 'Wants to connect with you',
+        })),
+      ];
       if (!isFirstLoadRef.current && arr.length > prevPendingCountRef.current) {
         playNotificationSound();
       }
@@ -99,8 +85,8 @@ export default function NotificationDropdown({ onNavigateTab }) {
   };
 
   useEffect(() => {
-    fetchFriendRequests();
-    const interval = setInterval(fetchFriendRequests, 30000);
+    fetchPending();
+    const interval = setInterval(fetchPending, 30000);
     return () => clearInterval(interval);
   }, []);
 
@@ -119,46 +105,28 @@ export default function NotificationDropdown({ onNavigateTab }) {
     };
   }, [isOpen]);
 
-  const handleRespondFriend = async (requestId, action, e) => {
+  const handleRespond = async (req, action, e) => {
     e.stopPropagation();
-    setActionLoadingId(requestId);
+    setActionLoadingId(req.id);
     try {
-      await friendsApi.respondToRequest(requestId, action);
-      setPendingRequests((prev) => prev.filter((r) => (r.friendship_id || r.id) !== requestId));
-      // Add accepted notification if accepted
-      if (action.toUpperCase() === 'ACCEPT') {
-        const acceptedNotif = {
+      if (req.kind === 'squad') await squadsApi.respondToInvite(req.id, action);
+      else await friendsApi.respondToRequest(req.id, action);
+      if (action === 'ACCEPT') {
+        triggerAppNotification({
           id: `acc-${Date.now()}`,
-          type: 'friend_accepted',
-          title: 'Friend Connected',
-          message: 'You are now connected! Open chat to coordinate.',
+          type: req.kind === 'squad' ? 'squad_joined' : 'friend_accepted',
+          title: req.kind === 'squad' ? 'Squad Joined' : 'Friend Connected',
+          message: req.kind === 'squad' ? `You joined "${req.name}".` : 'You are now connected! Open chat to coordinate.',
           time: 'Just now',
           read: false,
-        };
-        setActivityNotifs((prev) => [acceptedNotif, ...prev]);
+        });
       }
     } catch (err) {
-      console.warn('Failed to respond to request:', err);
+      alert(err.message || 'Could not send your answer.');
     } finally {
       setActionLoadingId(null);
+      fetchPending();
     }
-  };
-
-  const handleActionActivity = (notifId, action, e) => {
-    e.stopPropagation();
-    setActivityNotifs((prev) =>
-      prev.map((n) => {
-        if (n.id === notifId) {
-          return {
-            ...n,
-            read: true,
-            status: action === 'accept' ? 'accepted' : 'declined',
-            message: action === 'accept' ? `Accepted! You joined the squad.` : `Declined request.`,
-          };
-        }
-        return n;
-      })
-    );
   };
 
   const handleMarkAllRead = () => {
@@ -175,7 +143,7 @@ export default function NotificationDropdown({ onNavigateTab }) {
         type="button"
         onClick={() => {
           setIsOpen(!isOpen);
-          if (!isOpen) fetchFriendRequests();
+          if (!isOpen) fetchPending();
         }}
         title="Notifications"
         style={{
@@ -274,16 +242,16 @@ export default function NotificationDropdown({ onNavigateTab }) {
 
           {/* NOTIFICATION STREAM */}
           <div style={{ maxHeight: '380px', overflowY: 'auto', padding: '10px' }}>
-            {/* INCOMING FRIEND REQUESTS */}
+            {/* INCOMING FRIEND REQUESTS AND SQUAD INVITATIONS */}
             {pendingRequests.length > 0 && (
               <div style={{ marginBottom: '12px' }}>
                 <div style={{ padding: '4px 6px 8px', fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                  Pending Friend Requests ({pendingRequests.length})
+                  Pending Requests ({pendingRequests.length})
                 </div>
                 {pendingRequests.map((req) => {
-                  const reqId = req.friendship_id || req.id;
+                  const reqId = req.id;
                   const isProcessing = actionLoadingId === reqId;
-                  const reqName = req.gamer_tag || req.username || 'Gamer';
+                  const reqName = req.name;
                   const initials = reqName.substring(0, 2).toUpperCase();
 
                   return (
@@ -327,7 +295,7 @@ export default function NotificationDropdown({ onNavigateTab }) {
                             {reqName}
                           </strong>
                           <span style={{ fontSize: '11px', color: '#94a3b8' }}>
-                            Wants to connect with you
+                            {req.text}
                           </span>
                         </div>
                       </div>
@@ -339,8 +307,8 @@ export default function NotificationDropdown({ onNavigateTab }) {
                           <>
                             <button
                               type="button"
-                              onClick={(e) => handleRespondFriend(reqId, 'ACCEPT', e)}
-                              title="Accept Friend"
+                              onClick={(e) => handleRespond(req, 'ACCEPT', e)}
+                              title="Accept"
                               style={{
                                 width: '30px',
                                 height: '30px',
@@ -358,7 +326,7 @@ export default function NotificationDropdown({ onNavigateTab }) {
                             </button>
                             <button
                               type="button"
-                              onClick={(e) => handleRespondFriend(reqId, 'REJECT', e)}
+                              onClick={(e) => handleRespond(req, 'REJECT', e)}
                               title="Decline"
                               style={{
                                 width: '30px',
@@ -392,7 +360,7 @@ export default function NotificationDropdown({ onNavigateTab }) {
 
               {activityNotifs.map((notif) => {
                 const isUnread = !notif.read;
-                const isInvite = notif.type === 'squad_invite' || notif.type === 'squad_request';
+                const isSquad = notif.type.startsWith('squad_');
                 const isAccepted = notif.type === 'friend_accepted';
 
                 return (
@@ -403,7 +371,7 @@ export default function NotificationDropdown({ onNavigateTab }) {
                       setActivityNotifs((prev) =>
                         prev.map((n) => (n.id === notif.id ? { ...n, read: true } : n))
                       );
-                      if (isInvite && onNavigateTab) onNavigateTab('squads');
+                      if (isSquad && onNavigateTab) onNavigateTab('squads');
                       else if (isAccepted && onNavigateTab) onNavigateTab('friends');
                     }}
                     style={{
@@ -449,27 +417,6 @@ export default function NotificationDropdown({ onNavigateTab }) {
                           {notif.message}
                         </p>
 
-                        {/* ACTION BUTTONS FOR INVITATIONS */}
-                        {isInvite && !notif.status && (
-                          <div style={{ display: 'flex', gap: '6px', marginTop: '10px' }}>
-                            <button
-                              type="button"
-                              onClick={(e) => handleActionActivity(notif.id, 'accept', e)}
-                              className="primaryBtn"
-                              style={{ padding: '4px 10px', fontSize: '11px', borderRadius: '6px' }}
-                            >
-                              Accept Squad
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => handleActionActivity(notif.id, 'decline', e)}
-                              className="glassBtn"
-                              style={{ padding: '4px 10px', fontSize: '11px', borderRadius: '6px' }}
-                            >
-                              Decline
-                            </button>
-                          </div>
-                        )}
                       </div>
                     </div>
                   </div>

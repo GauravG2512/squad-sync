@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { authApi } from '../../api/authApi';
 import { chatApi } from '../../api/chatApi';
 import { friendsApi } from '../../api/friendsApi';
 import { squadsApi } from '../../api/squadsApi';
@@ -32,6 +33,8 @@ function ChatDrawer({ activeChatTarget, onCloseTarget }) {
   const [unreadCount, setUnreadCount] = useState(0);
 
   const socketRef = useRef(null);
+  const handleEventRef = useRef(null);
+  const reloadRef = useRef(null);
   const messagesEndRef = useRef(null);
   const typingTimeoutRef = useRef(null);
 
@@ -122,29 +125,25 @@ function ChatDrawer({ activeChatTarget, onCloseTarget }) {
     loadHistory();
   }, [loadHistory]);
 
-  // Establish Authenticated WebSocket Connection
+  // The socket outlives channel changes, so it calls the handlers of the latest render
   useEffect(() => {
-    if (!isAuthenticated) return;
-
-    const token = localStorage.getItem('squadsync_token');
-    if (!token) return;
-
-    const baseWsUrl = import.meta.env?.VITE_WS_URL || 'ws://127.0.0.1:8000/api/v1/chat/ws';
-    const wsUrl = `${baseWsUrl}?token=${token}`;
-    setConnectionStatus('connecting');
-
-    const ws = new WebSocket(wsUrl);
-    socketRef.current = ws;
-
-    ws.onopen = () => {
-      setConnectionStatus('connected');
+    reloadRef.current = () => {
+      loadChannels();
+      loadHistory();
     };
-
-    ws.onmessage = (event) => {
+    handleEventRef.current = (event) => {
       try {
         const payload = JSON.parse(event.data);
 
         if (payload.type === 'pong') return;
+
+        if (payload.type === 'error') {
+          setMessages((prev) => [
+            ...prev,
+            { id: `err-${Date.now()}`, sender_username: 'Not sent', content: payload.message, created_at: new Date().toISOString() },
+          ]);
+          return;
+        }
 
         if (payload.type === 'new_direct_message') {
           const newMsg = payload.data;
@@ -187,68 +186,80 @@ function ChatDrawer({ activeChatTarget, onCloseTarget }) {
         console.error('WebSocket message parsing error:', err);
       }
     };
+  });
 
-    ws.onerror = (err) => {
-      console.warn('Chat WebSocket connection error:', err);
+  // Establish Authenticated WebSocket Connection, and reconnect whenever it drops
+  useEffect(() => {
+    if (!isAuthenticated) return;
+
+    const baseWsUrl = import.meta.env?.VITE_WS_URL || 'ws://127.0.0.1:8000/api/v1/chat/ws';
+    let stopped = false;
+    let attempts = 0;
+    let retryTimer;
+
+    const scheduleReconnect = () => {
+      if (stopped) return;
       setConnectionStatus('disconnected');
+      retryTimer = setTimeout(reconnect, Math.min(1000 * 2 ** attempts, 30000));
+      attempts += 1;
     };
 
-    ws.onclose = () => {
-      setConnectionStatus('disconnected');
+    const connect = (isReconnect) => {
+      setConnectionStatus('connecting');
+      const ws = new WebSocket(`${baseWsUrl}?token=${localStorage.getItem('squadsync_token')}`);
+      socketRef.current = ws;
+      ws.onopen = () => {
+        if (stopped) return;
+        attempts = 0;
+        setConnectionStatus('connected');
+        if (isReconnect) reloadRef.current(); // everything missed while offline
+      };
+      ws.onmessage = (event) => handleEventRef.current(event);
+      ws.onclose = scheduleReconnect;
     };
+
+    const reconnect = async () => {
+      try {
+        await authApi.getMe(); // renews an expired login first
+        if (!stopped) connect(true);
+      } catch {
+        scheduleReconnect();
+      }
+    };
+
+    connect(false);
 
     // Ping interval to keep connection alive
     const pingInterval = setInterval(() => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'ping' }));
+      if (socketRef.current?.readyState === WebSocket.OPEN) {
+        socketRef.current.send(JSON.stringify({ type: 'ping' }));
       }
     }, 30000);
 
     return () => {
+      stopped = true;
+      clearTimeout(retryTimer);
       clearInterval(pingInterval);
-      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
-        ws.close();
-      }
+      socketRef.current?.close();
     };
-  }, [isAuthenticated, activeTarget]);
+  }, [isAuthenticated, user?.id]);
 
   // Send Message Handler
   const handleSendMessage = (e) => {
     e.preventDefault();
-    if (!inputText.trim() || !activeTarget) return;
+    // While offline the text stays in the box, so nothing looks sent that was not
+    if (!inputText.trim() || !activeTarget || socketRef.current?.readyState !== WebSocket.OPEN) return;
 
     const content = inputText.trim();
     setInputText('');
 
-    if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
-      if (activeTarget.type === 'direct') {
-        socketRef.current.send(
-          JSON.stringify({
-            type: 'direct_message',
-            recipient_id: activeTarget.id,
-            content
-          })
-        );
-      } else {
-        socketRef.current.send(
-          JSON.stringify({
-            type: 'team_message',
-            team_id: activeTarget.id,
-            content
-          })
-        );
-      }
-    } else {
-      // Fallback message display if WS is reconnecting
-      const optimisticMsg = {
-        id: 'opt-' + Date.now(),
-        sender_id: user?.id,
-        sender_username: user?.gamer_tag || user?.username,
-        content,
-        created_at: new Date().toISOString()
-      };
-      setMessages((prev) => [...prev, optimisticMsg]);
-    }
+    socketRef.current.send(
+      JSON.stringify(
+        activeTarget.type === 'direct'
+          ? { type: 'direct_message', recipient_id: activeTarget.id, content }
+          : { type: 'team_message', team_id: activeTarget.id, content }
+      )
+    );
   };
 
   // Broadcast typing indicator
@@ -641,6 +652,12 @@ function ChatDrawer({ activeChatTarget, onCloseTarget }) {
             <div ref={messagesEndRef} />
           </div>
 
+          {connectionStatus !== 'connected' && (
+            <div role="status" style={{ padding: '8px 14px', fontSize: '12px', color: 'var(--text2)' }}>
+              Connecting to chat… You can send messages once it is back.
+            </div>
+          )}
+
           {/* INPUT FORM */}
           <form
             onSubmit={handleSendMessage}
@@ -671,7 +688,7 @@ function ChatDrawer({ activeChatTarget, onCloseTarget }) {
 
             <button
               type="submit"
-              disabled={!inputText.trim()}
+              disabled={!inputText.trim() || connectionStatus !== 'connected'}
               className="primaryBtn"
               style={{
                 padding: '10px 16px',

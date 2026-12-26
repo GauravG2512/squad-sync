@@ -156,6 +156,7 @@ async def test_riot_provider_verify_account_with_code():
         )
 
     assert result.is_valid
+    assert result.is_owner
     assert result.account_identifier == "puuid-verified-123"
     assert "puuid" in result.metadata
 
@@ -175,7 +176,20 @@ async def test_riot_provider_verify_account_with_access_token():
         )
 
     assert result.is_valid
+    assert not result.is_owner
     assert result.account_identifier == "puuid-token-456"
+
+
+@pytest.mark.asyncio
+async def test_riot_provider_ownership_needs_real_sign_in():
+    """A typed Riot ID is not proof, and a sign-in reply without an ID must not fall back to it."""
+    provider = RiotProvider(api_key="")
+    assert not (await provider.verify_account("someone-elses-puuid")).is_owner
+
+    with patch.object(provider, "exchange_code_for_tokens", new=AsyncMock(return_value={"access_token": "t"})), \
+         patch.object(provider, "fetch_userinfo", new=AsyncMock(return_value={})):
+        with pytest.raises(ProviderAuthException):
+            await provider.verify_account("someone-elses-puuid", auth_payload={"code": ""})
 
 
 @pytest.mark.asyncio
